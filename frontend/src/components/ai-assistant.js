@@ -1,5 +1,5 @@
 import { Extension } from '@tiptap/core'
-import { Dialog } from 'quasar'
+import { DOMSerializer } from '@tiptap/pm/model'
 import AiService from '@/services/ai'
 import { sanitizeHtml, isAbortError, notifyError, extractErrorMessage } from '@/services/ai-helpers'
 import { $t } from '@/boot/i18n'
@@ -18,7 +18,7 @@ export const AiAssistantExtension = Extension.create({
     addCommands() {
         return {
             aiGenerate: (fieldName, aiContext, options) => ({ editor }) => {
-                runAiCommand(editor, 'generate', '', fieldName, aiContext, null, options)
+                runAiCommand(editor, 'generate', editor.getHTML(), fieldName, aiContext, null, options)
                 return true
             },
 
@@ -31,16 +31,25 @@ export const AiAssistantExtension = Extension.create({
             aiRewrite: (fieldName, aiContext, options) => ({ editor }) => {
                 const requestedRange = options && options.selectionRange
                 const currentSelection = editor.state.selection
-                const { from, to } = requestedRange && requestedRange.from < requestedRange.to
+                let { from, to } = requestedRange && requestedRange.from < requestedRange.to
                     ? requestedRange
                     : currentSelection
-                const selectedHtml = selectionRangeToHtml(editor, { from, to })
+                if (from < to) {
+                    // A code block is a single piece of evidence, even if only part of it was selected.
+                    editor.state.doc.nodesBetween(from, to, (node, pos) => {
+                        if (node.type.name !== 'codeBlock') return
+                        from = Math.min(from, pos)
+                        to = Math.max(to, pos + node.nodeSize)
+                        return false
+                    })
+                }
+                const selectedHtml = from < to ? selectionRangeToHtml(editor, { from, to }) : ''
                 const hasSelectedContent = selectedHtml
-                    .replace(/<img\b[^>]*>/gi, '[image]')
+                    .replace(/<(?:img|pre)\b[^>]*>/gi, '[evidence]')
                     .replace(/<[^>]+>/g, '')
                     .trim()
                 if (!hasSelectedContent) {
-                    confirmAndRewriteWhole(editor, fieldName, aiContext, options)
+                    runAiCommand(editor, 'rewrite', editor.getHTML(), fieldName, aiContext, null, options)
                 } else {
                     runAiCommand(editor, 'rewrite', selectedHtml, fieldName, aiContext, { from, to }, options)
                 }
@@ -61,18 +70,6 @@ function getStorage(editor) {
     return ext ? ext.storage : null
 }
 
-function confirmAndRewriteWhole(editor, fieldName, aiContext, options) {
-    Dialog.create({
-        title: $t('aiRewriteWholeTitle'),
-        message: $t('aiRewriteWholeMessage'),
-        ok: { label: $t('aiRewrite'), color: 'purple', noCaps: true },
-        cancel: { label: $t('btn.cancel'), color: 'grey-7', flat: true, noCaps: true }
-    }).onOk(() => {
-        const text = editor.getHTML()
-        runAiCommand(editor, 'rewrite', text, fieldName, aiContext, null, options)
-    })
-}
-
 async function runAiCommand(editor, action, text, fieldName, aiContext, selectionRange, options) {
     const storage = getStorage(editor)
     if (storage && storage.loading) {
@@ -90,8 +87,12 @@ async function runAiCommand(editor, action, text, fieldName, aiContext, selectio
     editor.setEditable(false)
 
     try {
-        const sourceHtml = selectionRange ? text : editor.getHTML()
-        const payload = buildAiPayload(action, text, fieldName, aiContext)
+        const { draftHtml, blocks } = markEvidenceBlocks(text)
+        const payload = buildAiPayload(action, draftHtml, fieldName, aiContext)
+        if (fieldName === 'poc' && selectionRange) {
+            // Vision should number the same images as the selected draft.
+            payload.context.findingPoc = text
+        }
 
         // Optional "review anonymized input before sending" safeguard: preview
         // the anonymized context, let the user accept/edit/reject it, then send
@@ -118,10 +119,7 @@ async function runAiCommand(editor, action, text, fieldName, aiContext, selectio
         const html = await requestAiHtml(payload, controller.signal)
         if (!html) throw new Error($t('aiEmptyResponse'))
 
-        const restored = fieldName === 'poc'
-            ? restorePocImages(html, sourceHtml, action)
-            : html
-        const sanitized = sanitizeHtml(restored)
+        const sanitized = sanitizeHtml(restoreEvidenceBlocks(html, blocks))
 
         editor.setEditable(true)
 
@@ -190,68 +188,68 @@ async function requestAiHtml(payload, signal) {
 
 function buildAiResult(editor, action, html, selectionRange) {
     const previousHtml = selectionRange ? selectionRangeToHtml(editor, selectionRange) : editor.getHTML()
-    const proposedHtml = action === 'complete' && !selectionRange ? `${previousHtml}${html}` : html
+    const proposedHtml = html
     return { action, previousHtml, proposedHtml, selectionRange }
 }
 
-function selectionRangeToHtml(editor, selectionRange) {
-    const parts = []
-    editor.state.doc.nodesBetween(selectionRange.from, selectionRange.to, (node, pos) => {
-        if (node.isText) {
-            const start = Math.max(selectionRange.from - pos, 0)
-            const end = Math.min(selectionRange.to - pos, node.text.length)
-            if (end > start) parts.push(escapeHtml(node.text.slice(start, end)))
-        } else if (node.type && node.type.name === 'image') {
-            parts.push(serializeImageNode(node))
-        } else if (node.type && node.type.name === 'hardBreak') {
-            parts.push('<br>')
-        }
+function selectionRangeToHtml(editor, { from, to }) {
+    const fragment = editor.state.doc.slice(from, to).content
+    const container = document.createElement('div')
+    container.appendChild(DOMSerializer.fromSchema(editor.schema).serializeFragment(fragment))
+    return container.innerHTML
+}
+
+function markEvidenceBlocks(html) {
+    const template = document.createElement('template')
+    template.innerHTML = html
+    const blocks = new Map()
+    let imageIndex = 0
+    let codeIndex = 0
+    template.content.querySelectorAll('pre, img').forEach(block => {
+        if (!template.content.contains(block)) return
+        const marker = block.tagName === 'IMG'
+            ? `[IMAGE ${++imageIndex} OMITTED]`
+            : `[CODE BLOCK ${++codeIndex} OMITTED]`
+        blocks.set(marker, block)
+        block.replaceWith(document.createTextNode(' ' + marker + ' '))
     })
-    return `<p>${parts.join('')}</p>`
+    return { draftHtml: template.innerHTML, blocks }
 }
 
-function serializeImageNode(node) {
-    const attrs = node.attrs || {}
-    const allowed = ['src', 'alt', 'title', 'width', 'height']
-    const serialized = allowed
-        .filter(name => attrs[name] !== undefined && attrs[name] !== null && attrs[name] !== '')
-        .map(name => `${name}="${escapeHtml(String(attrs[name]))}"`)
-        .join(' ')
-    return serialized ? `<img ${serialized}>` : ''
-}
-
-export function restorePocImages(generatedHtml, sourceHtml, action) {
-    const imageTags = String(sourceHtml || '').match(/<img\b[^>]*>/gi) || []
-    let output = String(generatedHtml || '').replace(/<img\b[^>]*>/gi, '')
-    const placeholderPattern = /\[IMAGE\s+(\d+)\s+OMITTED\]/gi
-
-    if (action === 'complete') {
-        return output.replace(placeholderPattern, '').replace(/<p>\s*<\/p>/gi, '')
+export function restoreEvidenceBlocks(html, blocks) {
+    if (!blocks.size) return html
+    const template = document.createElement('template')
+    template.innerHTML = html
+    template.content.querySelectorAll('img, pre').forEach(block => block.remove())
+    const walker = document.createTreeWalker(template.content, NodeFilter.SHOW_TEXT)
+    const textNodes = []
+    while (walker.nextNode()) textNodes.push(walker.currentNode)
+    const restored = new Set()
+    const placeholderPattern = /(\[(?:IMAGE|CODE BLOCK) \d+ OMITTED\])/gi
+    for (const node of textNodes) {
+        const parts = node.data.split(placeholderPattern)
+        if (parts.length === 1) continue
+        const fragment = document.createDocumentFragment()
+        parts.forEach((part, index) => {
+            if (index % 2 === 0) {
+                fragment.append(part)
+                return
+            }
+            const marker = part.toUpperCase()
+            const block = blocks.get(marker)
+            if (!block || restored.has(marker)) return
+            restored.add(marker)
+            fragment.append(block.cloneNode(true))
+        })
+        node.replaceWith(fragment)
     }
-
-    const restoredIndexes = new Set()
-    output = output.replace(placeholderPattern, (placeholder, rawIndex) => {
-        const index = Number(rawIndex) - 1
-        if (index < 0 || index >= imageTags.length || restoredIndexes.has(index)) return ''
-        restoredIndexes.add(index)
-        return imageTags[index]
+    if (restored.size !== blocks.size) throw new Error($t('aiEvidenceBlocksMissing'))
+    // HTML paragraphs cannot contain pre elements. Reparsing places them between paragraphs.
+    template.innerHTML = template.innerHTML
+    template.content.querySelectorAll('p').forEach(paragraph => {
+        if (!paragraph.textContent.trim() && !paragraph.querySelector('img, br')) paragraph.remove()
     })
-
-    const missingImages = imageTags.filter((_tag, index) => !restoredIndexes.has(index))
-    if (missingImages.length) {
-        output += missingImages.map(tag => `<p>${tag}</p>`).join('')
-    }
-
-    return output.replace(/<p>\s*<\/p>/gi, '')
-}
-
-function escapeHtml(value) {
-    return value
-        .replace(/&/g, '&amp;')
-        .replace(/</g, '&lt;')
-        .replace(/>/g, '&gt;')
-        .replace(/"/g, '&quot;')
-        .replace(/'/g, '&#039;')
+    return template.innerHTML
 }
 
 export function applyAiResult(editor, action, html, selectionRange) {

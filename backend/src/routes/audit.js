@@ -305,6 +305,10 @@ module.exports = function(app, io) {
         if (req.body.date) update.date = req.body.date;
         if (req.body.date_start) update.date_start = req.body.date_start;
         if (req.body.date_end) update.date_end = req.body.date_end;
+        if (req.body.appName !== undefined) {
+            if (typeof req.body.appName !== 'string') return Response.BadParameters(res, 'Application name must be text');
+            update.appName = req.body.appName.trim();
+        }
         if (req.body.summary !== undefined) update.summary = req.body.summary;
         if (req.body.company !== undefined) {
             update.company = {};
@@ -324,7 +328,21 @@ module.exports = function(app, io) {
         if (req.body.template) update.template = req.body.template;
         if (req.body.customFields) update.customFields = req.body.customFields;
         if (req.body.isRetest !== undefined) update.isRetest = req.body.isRetest;
-        if (req.body.executiveSummary !== undefined) update.executiveSummary = req.body.executiveSummary;
+        if (req.body.executiveSummaryPatch !== undefined) {
+            const patch = req.body.executiveSummaryPatch;
+            const fields = ['summary', 'criticalSummary', 'highSummary', 'mediumSummary', 'lowSummary', 'informativeSummary'];
+            if (req.body.executiveSummary !== undefined || !patch || typeof patch !== 'object' || Array.isArray(patch)) {
+                return Response.BadParameters(res, 'Provide either executiveSummary or a patch with one summary text field');
+            }
+            const entries = Object.entries(patch);
+            if (entries.length !== 1 || !fields.includes(entries[0][0]) || typeof entries[0][1] !== 'string') {
+                return Response.BadParameters(res, 'The summary patch requires one supported text field');
+            }
+            const [[field, value]] = entries;
+            update['executiveSummary.' + field] = value;
+        } else if (req.body.executiveSummary !== undefined) {
+            update.executiveSummary = req.body.executiveSummary;
+        }
         if (req.body.retestSummary !== undefined) update.retestSummary = req.body.retestSummary;
         if (settings.reviews.enabled && settings.reviews.private.removeApprovalsUponUpdate) update.approvals = [];
 
@@ -610,6 +628,7 @@ module.exports = function(app, io) {
                 console.error(`[audit-archive-sync] Could not archive generated report for audit ${audit._id}:`, err && err.stack || err);
             }
             res.setHeader('X-Audit-Archive-Sync', archiveSynced ? 'ok' : 'failed');
+            res.setHeader('X-Incomplete-Findings', (audit.findings || []).filter(finding => finding.status !== 0).length);
             Response.SendFile(res, `${audit.name.replace(/[\\\/:*?"<>|]/g, "")}.${audit.template.ext || 'docx'}`, reportDoc);
         })
         .catch(err => {

@@ -121,7 +121,7 @@ app.use(function(req, res, next) {
   // res.header("Access-Control-Allow-Origin", req.headers.origin);
   res.header("Access-Control-Allow-Methods", "GET,POST,DELETE,PUT,OPTIONS");
   res.header("Access-Control-Allow-Headers", "Origin, X-Requested-With, Content-Type, Accept, X-API-Key");
-  res.header('Access-Control-Expose-Headers', 'Content-Disposition')
+  res.header('Access-Control-Expose-Headers', 'Content-Disposition, X-Audit-Archive-Sync, X-Incomplete-Findings')
   // res.header('Access-Control-Allow-Credentials', 'true')
   next();
 });

@@ -59,7 +59,18 @@
                     >
                         <template #append><template-hint template-var="name" :description="$t('templateHintAuditRoot')" /></template>
                     </q-input>
-                    <div class="col"></div>
+                    <q-input
+                        v-if="isWstgAudit"
+                        class="col-md-6 col-12"
+                        :label="$t('auditAppName')"
+                        v-model="audit.appName"
+                        stack-label
+                        outlined
+                        :readonly="frontEndAuditState !== AUDIT_VIEW_STATE.EDIT"
+                    >
+                        <template #append><template-hint template-var="app_name" :description="$t('templateHintAuditRoot')" /></template>
+                    </q-input>
+                    <div v-else class="col"></div>
                     <q-select
                         class="col-md-4 col-12"
                         :label="$t('language')"

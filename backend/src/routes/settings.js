@@ -6,6 +6,7 @@ module.exports = function(app) {
     var Audit = require('mongoose').model('Audit');
     var crypto = require('crypto');
     var visionService = require('../lib/vision-service');
+    var { normalizeMcpGuidance } = require('../lib/mcp-guidance');
 
     function withRuntimeSettings(settings) {
         var result = settings && settings.toObject ? settings.toObject() : settings;
@@ -33,7 +34,10 @@ module.exports = function(app) {
     // Keys are listed through their own endpoints, never with the settings document
     function withoutKeys(settings) {
         var result = withRuntimeSettings(settings);
-        if (result && result.mcp) delete result.mcp.keys;
+        if (result && result.mcp) {
+            delete result.mcp.keys;
+            result.mcp.guidance = { ...result.mcp.guidance, ...normalizeMcpGuidance(result.mcp.guidance) };
+        }
         if (result) delete result.api;
         return result;
     }

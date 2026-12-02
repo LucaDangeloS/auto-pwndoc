@@ -34,6 +34,7 @@ export default {
             audit: {
                 creator: {},
                 name: "",
+                appName: "",
                 auditType: "",
                 company: {},
                 collaborators: [],
@@ -83,6 +84,11 @@ export default {
     },
 
     computed: {
+        isWstgAudit() {
+            const type = this.auditTypes.find(type => type.name === this.audit.auditType);
+            return /wstg/i.test(this.audit.auditType) || Boolean(type?.sections?.some(section => /wstg/i.test(section)));
+        },
+
         auditFindings: function() {
             return Array.isArray(this.parentAudit?.findings) ? this.parentAudit.findings : []
         },
@@ -180,7 +186,7 @@ export default {
                 return AuditService.getAuditGeneral(this.auditId)
             })
             .then((data) => {
-                this.audit = data.data.datas;
+                this.audit = { appName: '', ...data.data.datas };
                 this.audit.template = this.templateId(this.audit.template);
                 this.auditOrig = this.$_.cloneDeep(this.audit);
                 this.getCollaborators();

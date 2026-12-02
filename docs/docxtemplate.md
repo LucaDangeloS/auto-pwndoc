@@ -57,6 +57,8 @@ To handle images, HTML values with images are converted into an array of text an
 
 ## Audit Object
 
+Use `{app_name}` for the application name entered in the General tab of a WSTG audit. The tag renders as empty text when no application name was entered.
+
 Docxtemplater requires an object containing data that will be used in the template document.
 
 ### name

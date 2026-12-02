@@ -48,3 +48,7 @@ Most JSON endpoints use this envelope:
 ```
 
 Errors use `status: "error"` and include the message in `datas`. Download endpoints return their file directly. The MCP endpoint is a separate JSON-RPC service at `/api/mcp`; its connection details are documented in **Settings → MCP**. MCP clients should call `list_taxonomies` before setting finding taxonomies.
+
+### MCP field updates
+
+For a single field, use a focused tool such as `update_finding_remediation` with `auditId`, `findingId`, and `remediation`. Read the field description in `tools/list` for its configured generation prompts. Use `update_finding` or `update_audit_general` for bulk edits. Focused audit summary tools update one summary without replacing the other summaries or the overall risk.

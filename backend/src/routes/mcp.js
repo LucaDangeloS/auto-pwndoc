@@ -9,6 +9,7 @@ module.exports = function(app) {
     var CVSS31 = require('../lib/cvsscalc31');
     var CVSS40 = require('../lib/cvsscalc40');
     var Settings = require('mongoose').model('Settings');
+    var { getFieldGenerationPrompts } = require('../lib/ai-service');
     var { buildReportStyleGuide, buildFindingFieldsDoc } = require('../lib/mcp-guidance');
 
     var SERVER_INFO = {
@@ -39,8 +40,72 @@ module.exports = function(app) {
         return { cvssScore: null, severity: 'N/A' };
     }
 
-    function buildTools(findingFieldsDoc) {
+    const focusedUpdates = {
+        update_finding_title: { finding: true, field: 'title', label: 'title' },
+        update_finding_description: { finding: true, field: 'description', label: 'description' },
+        update_finding_observation: { finding: true, field: 'observation', label: 'observation' },
+        update_finding_poc: { finding: true, field: 'poc', label: 'proof of concept' },
+        update_finding_remediation: { finding: true, field: 'remediation', label: 'remediation' },
+        update_finding_retest_evidence: { finding: true, field: 'retestEvidence', label: 'retest evidence' },
+        update_finding_references: { finding: true, field: 'references', label: 'references' },
+        update_finding_cvssv3: { finding: true, field: 'cvssv3', label: 'CVSS 3.1 vector' },
+        update_finding_cvssv4: { finding: true, field: 'cvssv4', label: 'CVSS 4.0 vector' },
+        update_audit_executive_summary: { field: 'executiveSummary', label: 'executive summary body', summaryKey: 'summary' },
+        update_audit_retest_summary: { field: 'retestSummary', label: 'retest summary' },
+        ...Object.fromEntries(['critical', 'high', 'medium', 'low', 'informative'].map(severity => {
+            const field = severity + 'Summary';
+            return ['update_audit_' + severity + '_summary', { field, label: severity + ' severity summary', summaryKey: field }];
+        }))
+    };
+
+    function focusedTool(name, spec, aiPromptSettings) {
+        const { finding, field, label } = spec;
+        const [system, user] = getFieldGenerationPrompts(field, aiPromptSettings);
+        const description = [
+            'Use the integrated generation templates below as writing guidance. Substitute the tags with the current audit and field context.',
+            'System prompt:\n' + system,
+            'User prompt:\n' + user
+        ].join('\n\n');
+        const properties = { auditId: { type: 'string', minLength: 1 } };
+        if (finding) properties.findingId = { type: 'string', minLength: 1 };
+        properties[field] = field === 'references'
+            ? { type: 'array', items: { type: 'string' }, description }
+            : { type: 'string', description };
+        if (field === 'title') properties[field].minLength = 1;
+
+        return {
+            name,
+            description: 'Replace only the ' + label + ' in ' + (finding ? 'a finding.' : 'an audit.'),
+            inputSchema: {
+                type: 'object',
+                properties,
+                required: Object.keys(properties),
+                additionalProperties: false
+            }
+        };
+    }
+
+    function validFocusedArgs({ finding, field }, args) {
+        if (!args || typeof args !== 'object' || Array.isArray(args)) return false;
+        const required = finding ? ['auditId', 'findingId', field] : ['auditId', field];
+        if (Object.keys(args).length !== required.length || !required.every(key => Object.hasOwn(args, key))) return false;
+        if (typeof args.auditId !== 'string' || !args.auditId.trim()) return false;
+        if (finding && (typeof args.findingId !== 'string' || !args.findingId.trim())) return false;
+        const value = args[field];
+        if (field === 'references') return Array.isArray(value) && value.every(item => typeof item === 'string');
+        return typeof value === 'string' && (field !== 'title' || Boolean(value.trim()));
+    }
+
+    function updateFocusedField({ finding, field, summaryKey }, args, actor) {
+        const value = args[field];
+        const fields = summaryKey ? { executiveSummaryPatch: { [summaryKey]: value } } : { [field]: value };
+        const name = finding ? 'update_finding' : 'update_audit_general';
+        return callTool(name, { auditId: args.auditId, findingId: args.findingId, fields }, actor);
+    }
+
+    function buildTools(findingFieldsDoc, aiPromptSettings) {
         return [
+            ...Object.entries(focusedUpdates).map(([name, spec]) => focusedTool(name, spec, aiPromptSettings)),
             {
             name: 'list_audits',
             description: 'List audits visible to the user who owns the MCP API key. Optionally filter by finding title. Returns id, name, date, client, language, template, type, state, creator, and collaborators for each audit.',
@@ -60,11 +125,11 @@ module.exports = function(app) {
         },
         {
             name: 'update_audit_general',
-            description: 'Update audit general fields such as name, dates, client, collaborators, scope names, retest status, and executive summary.',
+            description: 'Update audit general fields such as name, application name, dates, client, collaborators, scope names, retest status, and executive summary.',
             inputSchema: {
                 type: 'object',
                 required: ['auditId', 'fields'],
-                properties: { auditId: { type: 'string' }, fields: { type: 'object' } }
+                properties: { auditId: { type: 'string' }, fields: { type: 'object', description: 'General audit fields. An executiveSummary object replaces the whole summary. Use the focused audit tools to edit a single summary.' } }
             }
         },
         {
@@ -132,7 +197,7 @@ module.exports = function(app) {
             inputSchema: {
                 type: 'object',
                 required: ['auditId', 'findingId', 'fields'],
-                properties: { auditId: { type: 'string' }, findingId: { type: 'string' }, fields: { type: 'object', description: 'Fields to update. See tool description for all available fields and the HTML format requirement.' } }
+                properties: { auditId: { type: 'string' }, findingId: { type: 'string' }, fields: { type: 'object', description: 'Fields to update. Use a focused update_finding_* tool for the generation prompt for an individual field.' } }
             }
         },
         {
@@ -369,13 +434,19 @@ module.exports = function(app) {
                 return response(message.id, {});
             }
             if (message.method === 'tools/list') {
-                var toolGuidance = await getMcpGuidance();
-                return response(message.id, { tools: buildTools(buildFindingFieldsDoc(toolGuidance)) });
+                var settings = await Settings.getAll();
+                return response(message.id, { tools: buildTools(buildFindingFieldsDoc(settings?.mcp?.guidance), settings?.ai?.private || {}) });
             }
             if (message.method === 'tools/call') {
                 var params = message.params || {};
                 if (!params.name) return errorResponse(message.id, -32602, 'Missing tool name');
-                var result = await callTool(params.name, params.arguments || {}, actor);
+                const args = params.arguments ?? {};
+                if (Object.hasOwn(focusedUpdates, params.name)) {
+                    const spec = focusedUpdates[params.name];
+                    if (!validFocusedArgs(spec, args)) return errorResponse(message.id, -32602, 'Invalid arguments for ' + params.name);
+                    return response(message.id, contentResult(await updateFocusedField(spec, args, actor)));
+                }
+                var result = await callTool(params.name, args, actor);
                 return response(message.id, contentResult(result));
             }
 

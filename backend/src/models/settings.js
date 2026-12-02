@@ -106,7 +106,7 @@ const SettingSchema = new Schema({
         general: { type: String, default: DEFAULT_MCP_GUIDANCE.general },
         evidence: { type: String, default: DEFAULT_MCP_GUIDANCE.evidence },
         html: { type: String, default: DEFAULT_MCP_GUIDANCE.html },
-        fieldStyle: { type: String, default: DEFAULT_MCP_GUIDANCE.fieldStyle },
+        fieldStyle: { type: String },
         libraryUsage: { type: String, default: DEFAULT_MCP_GUIDANCE.libraryUsage },
         findingFields: { type: String, default: DEFAULT_MCP_GUIDANCE.findingFields }
       }

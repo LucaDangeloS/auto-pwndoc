@@ -72,13 +72,19 @@ module.exports = function () {
           theme: {
             titleColor: '000000', titleSize: 16, titleBold: true,
             legendColor: '404040', legendSize: 11, legendPosition: 'r',
-            dataLabelColor: 'FFFFFF', dataLabelSize: 11, dataLabelBold: true, dataLabelMode: 'value',
+            dataLabelColor: 'FFFFFF', dataLabelSize: 11, dataLabelBold: true, dataLabelMode: 'percent',
             borderEnabled: true, borderColor: 'D9E2F3', borderWidth: 1, plotAreaFill: 'none',
             view3DRotX: 30, view3DRotY: 30, view3DPerspective: 30, view3DRightAngleAxes: false, pieExplosion: 12,
           }
         })
 
         expect(xml).toContain('<c:pie3DChart>')
+        const labels = xml.match(/<c:dLbls>[\s\S]*?<\/c:dLbls>/)[0]
+        expect(labels).toContain('<a:srgbClr val="000000"/>')
+        expect(labels).toContain('<c:dLblPos val="outEnd"/>')
+        expect(labels).toContain('<c:showCatName val="1"/>')
+        expect(labels).toContain('<c:showLeaderLines val="1"/>')
+        expect(labels).toContain('<c:showPercent val="1"/>')
         expect(xml).toContain('<c:view3D>')
         expect(xml).toContain('<c:rotX val="30"/>')
         expect(xml).toContain('<c:perspective val="30"/>')
@@ -165,6 +171,8 @@ module.exports = function () {
 
           expect(prompt).toContain('{findingPocVision}')
           expect(prompt).toContain('[IMAGE N OMITTED]')
+          expect(prompt).toContain('[CODE BLOCK N OMITTED]')
+          expect(prompt).toContain(action === 'rewrite' ? '{text}' : '{currentContent}')
         }
       })
 

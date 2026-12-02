@@ -1,4 +1,5 @@
 import { api } from 'boot/axios'
+import { notifyWarning } from './ai-helpers'
 
 export default {
   getAudits: function(filters) {
@@ -90,7 +91,11 @@ export default {
   },
 
   generateAuditReport: function(auditId) {
-    return  api.get(`audits/${auditId}/generate`, {responseType: 'blob'})
+    return  api.get(`audits/${auditId}/generate`, {responseType: 'blob'}).then(response => {
+      const count = Number(response.headers['x-incomplete-findings']);
+      if (count > 0) notifyWarning('reportIncompleteFindings', { count });
+      return response;
+    })
   },
 
   updateAuditSortFindings: function(auditId, audit) {

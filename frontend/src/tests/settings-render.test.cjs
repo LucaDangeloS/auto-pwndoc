@@ -48,10 +48,10 @@ assert(
     'archive downloads must use the authenticated attachment endpoint'
 );
 assert(
-    aiAssistantScript.includes('export function restorePocImages') &&
+    aiAssistantScript.includes('export function restoreEvidenceBlocks') &&
         aiAssistantScript.includes('const placeholderPattern') &&
-        aiAssistantScript.includes('return imageTags[index]'),
-    'PoC AI results must restore original images from numbered placeholders'
+        aiAssistantScript.includes('fragment.append(block.cloneNode(true))'),
+    'AI results must restore original evidence blocks from numbered placeholders'
 );
 assert(
     vulnerabilitiesScript.includes('if (status === 2) return 0; // Updates') &&

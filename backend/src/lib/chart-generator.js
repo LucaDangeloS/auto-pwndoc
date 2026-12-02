@@ -103,19 +103,20 @@ chartGenerator.generatePieChart = function (title, colorCrit, colorHigh, colorMe
                 <a:pPr>
                     <a:defRPr sz="1500" b="1">
                         <a:solidFill>
-                            <a:srgbClr val="FFFFFF"/>
+                            <a:srgbClr val="000000"/>
                         </a:solidFill>
                     </a:defRPr>
                 </a:pPr>
             </a:p>
         </c:txPr>
+                <c:dLblPos val="outEnd"/>
                 <c:showLegendKey val="0"/>
-                <c:showVal val="1"/>
-                <c:showCatName val="0"/>
+                <c:showVal val="0"/>
+                <c:showCatName val="1"/>
                 <c:showSerName val="0"/>
-                <c:showPercent val="0"/>
+                <c:showPercent val="1"/>
                 <c:showBubbleSize val="0"/>
-                <c:showLeaderLines val="0"/>
+                <c:showLeaderLines val="1"/>
                 </c:dLbls>
                 <c:cat>
                 <c:strRef>
@@ -522,7 +523,9 @@ function dataLabelsXml(items, mode, size, color, bold, options = {}) {
     if (mode === 'none') return '';
 
     const total = items.reduce((sum, item) => sum + Number(item.value || 0), 0);
-    const customLabels = mode === 'both' || (mode === 'percent' && options.forceCustomPercent);
+    const includesPercent = mode === 'percent' || mode === 'both';
+    if (includesPercent) color = '000000';
+    const customLabels = includesPercent && options.forceCustomPercent;
     const customXml = customLabels
         ? items.map((item, index) => {
             const text = mode === 'both'
@@ -532,18 +535,20 @@ function dataLabelsXml(items, mode, size, color, bold, options = {}) {
         }).join('')
         : '';
     const labels = customLabels ? { showVal: 0, showPercent: 0 } : dataLabelFlags(mode);
+    const outsidePie = options.pie && includesPercent;
 
     return `<c:dLbls>
         ${customXml}
         ${dataLabelNumberFormat(mode)}
         ${fontXml(size, color, bold)}
+        ${outsidePie ? '<c:dLblPos val="outEnd"/>' : ''}
         <c:showLegendKey val="0"/>
         <c:showVal val="${labels.showVal}"/>
-        <c:showCatName val="0"/>
+        <c:showCatName val="${outsidePie ? 1 : 0}"/>
         <c:showSerName val="0"/>
         <c:showPercent val="${labels.showPercent}"/>
         <c:showBubbleSize val="0"/>
-        <c:showLeaderLines val="0"/>
+        <c:showLeaderLines val="${outsidePie ? 1 : 0}"/>
     </c:dLbls>`;
 }
 
@@ -569,7 +574,8 @@ chartGenerator.generatePie3DChart = function({ title, severities, theme }) {
         theme.dataLabelMode,
         theme.dataLabelSize,
         theme.dataLabelColor,
-        theme.dataLabelBold
+        theme.dataLabelBold,
+        { pie: true }
     );
 
     return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>

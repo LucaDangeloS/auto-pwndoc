@@ -281,6 +281,7 @@ var Comment = new Schema({
 var AuditSchema = new Schema({
     name:               {type: String, required: true},
     auditType:          String,
+    appName:            {type: String, trim: true, default: ''},
     date:               String,
     date_start:         String,
     date_end:           String,
@@ -580,7 +581,7 @@ AuditSchema.statics.getGeneral = (isAdmin, auditId, userId) => {
         query.populate('collaborators', 'username firstname lastname')
         query.populate('reviewers', 'username firstname lastname')
         query.populate('company')
-        query.select('name auditType date date_start date_end summary collaborators language scope.name template customFields isRetest executiveSummary retestSummary finished finishedAt')
+        query.select('name auditType appName date date_start date_end summary collaborators language scope.name template customFields isRetest executiveSummary retestSummary finished finishedAt')
         query.lean().exec()
         .then((row) => {
             if (!row)
@@ -1238,6 +1239,7 @@ AuditSchema.statics.clone = (auditId, newName, userId) => {
             var clonedAudit = new Audit({
                 name: newName,
                 auditType: sourceAudit.auditType,
+                appName: sourceAudit.appName,
                 language: sourceAudit.language,
                 company: sourceAudit.company,
                 collaborators: sourceAudit.collaborators,

@@ -15,6 +15,7 @@ var Image = require('mongoose').model('Image');
 var Settings = require('mongoose').model('Settings');
 var CVSS31 = require('./cvsscalc31.js');
 var CVSS40 = require('./cvsscalc40.js');
+const normalizeFindingScope = require('./finding-scope');
 var translate = require('../translate')
 var $t
 var pieChartXML
@@ -838,10 +839,9 @@ expressions.filters.convertHTML = function(input, style, listIds) {
             listIdsArray = Array.from({length: olCount}, () => Math.floor(Math.random() * 90000) + 10000);
         }
         
-        // TOTAL ELIMINATION: No longer modify numbering.xml at all
-        // Use ONLY existing template definitions
-        
-        var result = html2ooxml(input.replace(/(<p><\/p>)+$/, ''), style, listIdsArray)
+        const scopeList = typeof input === 'string' && input.startsWith('<ul data-finding-scope="true">');
+        if (scopeList && zip) modifyNumberingXml(0, 1);
+        var result = html2ooxml(input.replace(/(<p><\/p>)+$/, ''), style, listIdsArray, scopeList ? globalBulletNumId : undefined)
     }
     return result;
 }
@@ -851,12 +851,27 @@ function modifyNumberingXml(olCount, ulCount, listIdsArray = []) {
     try {
         // Lire le numbering.xml existant
         const numberingPath = "word/numbering.xml";
-        let numberingXml = zip.files[numberingPath].asText();
+        let numberingXml = zip.file(numberingPath)?.asText();
         
         // Save modified file doesn't exist, create it with complete structure
         if (!numberingXml) {
             numberingXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:numbering mc:Ignorable="w14 w15 wp14" xmlns:wpc="http://schemas.microsoft.com/office/word/2010/wordprocessingCanvas" xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math" xmlns:v="urn:schemas-microsoft-com:vml" xmlns:wp14="http://schemas.microsoft.com/office/word/2010/wordprocessingDrawing" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:w10="urn:schemas-microsoft-com:office:word" xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml" xmlns:w15="http://schemas.microsoft.com/office/word/2012/wordml" xmlns:wpg="http://schemas.microsoft.com/office/word/2010/wordprocessingGroup" xmlns:wpi="http://schemas.microsoft.com/office/word/2010/wordprocessingInk" xmlns:wne="http://schemas.microsoft.com/office/word/2006/wordml" xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape">
 </w:numbering>`;
+            const relsPath = "word/_rels/document.xml.rels";
+            let relationships = zip.file(relsPath)?.asText() ||
+                '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"></Relationships>';
+            const numberingType = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/numbering';
+            if (!relationships.includes(numberingType)) {
+                relationships = relationships.replace(/(<Relationships[^>]*?)\s*\/>/, '$1></Relationships>');
+                const relationship = `<Relationship Id="rIdFindingScopeNumbering" Type="${numberingType}" Target="numbering.xml"/>`;
+                zip.file(relsPath, relationships.replace('</Relationships>', relationship + '</Relationships>'));
+            }
+            const typesPath = '[Content_Types].xml';
+            const types = zip.file(typesPath).asText();
+            if (!types.includes('/word/numbering.xml')) {
+                const override = '<Override PartName="/word/numbering.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml"/>';
+                zip.file(typesPath, types.replace('</Types>', override + '</Types>'));
+            }
         }
         
         // Use global abstractNumId or create a new one ONLY if we have numbered lists
@@ -958,7 +973,7 @@ function modifyNumberingXml(olCount, ulCount, listIdsArray = []) {
                 </w:lvl>
             </w:abstractNum>`;
             
-            numberingXml = numberingXml.replace('</w:numbering>', `${bulletAbstract}\n</w:numbering>`);
+            numberingXml = numberingXml.replace(/<w:num\b|<\/w:numbering>/, entry => `${bulletAbstract}\n${entry}`);
             
             const bulletNumbering = `<w:num w:numId="${nextBulletNumId}"><w:abstractNumId w:val="${bulletAbstractNumId}"/></w:num>`;
             
@@ -1918,8 +1933,7 @@ async function prepAuditData(data, settings) {
             retest_status: finding.retestStatus || 'unknown',
             // Legacy boolean alias kept for existing templates: ok -> true, ko -> false, else null
             retest_passed: finding.retestStatus === 'ok' ? true : finding.retestStatus === 'ko' ? false : null,
-            affected: finding.scope || "",
-            //affected: stripParagraphTags(finding.scope) || [],
+            affected: normalizeFindingScope(finding.scope).replace(/^<ul>/, '<ul data-finding-scope="true">'),
             status: finding.status || "",
             category: $t(derivedCategory) || $t("No Category"),
             // New taxonomy variables (preferred over the legacy `category`/`vulnType`).

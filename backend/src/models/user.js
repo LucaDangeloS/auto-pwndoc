@@ -13,7 +13,7 @@ var OTPAuth = require('otpauth');
 
 var UserSchema = new Schema({
     username:       {type: String, unique: true, required: true},
-    password:       {type: String, required: true},
+    password:       {type: String, required: true, trim: false},
     firstname:      {type: String, required: true},
     lastname:       {type: String, required: true},
     email:          {type: String, required: false},

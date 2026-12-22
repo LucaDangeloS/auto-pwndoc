@@ -316,17 +316,17 @@ module.exports = function(app) {
     app.put("/api/users/me", acl.hasPermission('validtoken'), function(req, res) {
         // #swagger.tags = ['User']
 
-        if (!req.body.currentPassword ||
-            (req.body.newPassword && !req.body.confirmPassword) ||
-            (req.body.confirmPassword && !req.body.newPassword)) {
+        const { currentPassword, newPassword, confirmPassword } = req.body;
+        if (typeof currentPassword !== 'string' || !currentPassword ||
+            (Boolean(newPassword) !== Boolean(confirmPassword))) {
             Response.BadParameters(res, 'Missing some required parameters');
             return;
         }
-        if (req.body.newPassword && req.body.newPassword.length==0 && passwordpolicy.strongPassword(req.body.newPassword)!==true){
+        if (newPassword && (typeof newPassword !== 'string' || /[\r\n]/.test(newPassword) || !passwordpolicy.strongPassword(newPassword))) {
             Response.BadParameters(res, 'New Password does not match the password policy');
             return;
         }
-        if (req.body.newPassword && req.body.newPassword !== req.body.confirmPassword) {
+        if (newPassword !== confirmPassword && (newPassword || confirmPassword)) {
             Response.BadParameters(res, 'New password validation failed');
             return;
         }
@@ -334,11 +334,11 @@ module.exports = function(app) {
         var user = {};
         // Required params
         
-        user.password = req.body.currentPassword;
+        user.password = currentPassword;
 
         // Optionals params
         if (req.body.username) user.username = req.body.username;
-        if (!_.isNil(req.body.newPassword)) user.newPassword = req.body.newPassword;
+        if (newPassword) user.newPassword = newPassword;
         if (req.body.firstname) user.firstname = req.body.firstname;
         if (req.body.lastname) user.lastname = req.body.lastname;
         if (!_.isNil(req.body.email)) user.email = req.body.email;

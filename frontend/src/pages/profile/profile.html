@@ -80,6 +80,7 @@
                                     :label="$t('newPassword')" 
                                     stack-label 
                                     type="password"
+                                    autocomplete="new-password"
                                     clearable
                                     outlined
                                     />
@@ -89,6 +90,7 @@
                                     :label="$t('confirmPassword')" 
                                     stack-label 
                                     type="password"
+                                    autocomplete="new-password"
                                     outlined                                    
                                     clearable
                                     />
@@ -102,6 +104,7 @@
                                 :label="$t('currentPassword')" 
                                 stack-label 
                                 type="password"
+                                autocomplete="current-password"
                                 :error="!!errors.currentPassword" 
                                 :error-message="errors.currentPassword"
                                 @keyup.enter="updateProfile"

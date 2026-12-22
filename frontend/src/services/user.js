@@ -117,7 +117,10 @@ export default {
     },
 
     updateProfile: function(user) {
-        return  api.put(`users/me`, user);
+        return api.put('users/me', user).then(response => {
+            this.user = jwtDecode(response.data.datas.token.slice('JWT '.length));
+            return response;
+        });
     },
 
     getTotpQrCode: function() {

@@ -313,8 +313,10 @@ export default {
                 return;
 
             UserService.updateProfile(this.user)
-            .then((data) => {
-                UserService.refreshToken()
+            .then(() => {
+                this.user.currentPassword = '';
+                this.user.newPassword = '';
+                this.user.confirmPassword = '';
                 Notify.create({
                     message: $t('msg.profileUpdateOk'),
                     color: 'positive',
@@ -324,7 +326,7 @@ export default {
             })
             .catch((err) => {
                 Notify.create({
-                    message: err.response.data.datas,
+                    message: err.response?.data?.datas || err.message,
                     color: 'negative',
                     textColor: 'white',
                     position: 'top-right'

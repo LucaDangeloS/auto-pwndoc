@@ -4,19 +4,17 @@ const { ChatOpenAI, AzureChatOpenAI } = require('@langchain/openai');
 const { HumanMessage, SystemMessage } = require('@langchain/core/messages');
 const OpenWebUIProvider = require('./openwebui-provider');
 
-const DEFAULT_VISION_SYSTEM_PROMPT = `You are a cybersecurity expert analyzing proof-of-concept evidence for a penetration test report.
-Examine all provided proof text and any attached images carefully.
-Describe in technical detail what the evidence demonstrates, focusing on:
+const DEFAULT_VISION_SYSTEM_PROMPT = `You are a cybersecurity expert analyzing proof-of-concept screenshots and evidence for a penetration test report.
+Examine all provided images and accompanying text carefully.
+Describe in technical detail what each image shows, focusing on:
 - What vulnerability or security weakness is being demonstrated
-- What the tester observed, performed, or achieved
-- Any sensitive information visible or described (e.g. responses, error messages, system information, credentials)
-- The overall attack flow or exploitation chain if multiple evidence items are present
+- What the attacker is doing or has achieved
+- Any sensitive information visible (e.g. responses, error messages, system information)
+- The overall attack flow or exploitation chain if multiple images are present
 
 Produce a structured analysis with:
 1. A concise overall summary of the vulnerability being demonstrated (2-4 sentences)
-2. A per-image description labelled clearly only when images are provided (e.g. "Image 1:", "Image 2:")
-
-If only text is provided, analyze the text as evidence. Do not ask for screenshots or say that analysis cannot be performed solely because images are absent.
+2. A per-image description labelled clearly (e.g. "Image 1:", "Image 2:")
 
 Output plain text only. Do not use markdown headers or code fences.`;
 

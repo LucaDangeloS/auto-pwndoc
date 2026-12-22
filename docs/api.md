@@ -52,3 +52,42 @@ Errors use `status: "error"` and include the message in `datas`. Download endpoi
 ### MCP field updates
 
 For a single field, use a focused tool such as `update_finding_remediation` with `auditId`, `findingId`, and `remediation`. Read the field description in `tools/list` for its configured generation prompts. Use `update_finding` or `update_audit_general` for bulk edits. Focused audit summary tools update one summary without replacing the other summaries or the overall risk.
+
+Before drafting an executive summary, call `get_audit_executive_summary_context` with the audit ID. Use the audit language, selected risk, existing summary and findings digest with the focused tool's configured prompts. For a severity summary, use its own findings digest and continue the returned sentence prefix. Draft severity summaries only for fields marked `applicable: true`.
+
+The same context is available through `GET /api/audits/{auditId}/executive-summary-context`. The general audit update endpoint returns HTTP 422 when an update adds severity summary text for a band with zero findings. Clients can send an empty string to clear a summary.
+
+### CVSS and affected assets
+
+`get_audit` returns `defaultCvssVersion`. MCP exposes the corresponding focused CVSS tool and field in `tools/list`. After a settings change, refresh the tool list. Updates and library applications preserve any existing vector for the other version.
+
+Use `update_finding_scope`, or include `scope` in a finding create or update. Provide one affected asset per newline, paragraph, or HTML list item. Inline marks and links are supported. The editor and report render the entries as bullets, so send each asset without a literal list marker.
+
+### Attaching images to findings
+
+Call `upload_finding_image` after the finding exists. Read the file in your MCP client and base64-encode its bytes. Send a `data:image/png;base64,` or `data:image/jpeg;base64,` prefix followed by the encoded bytes, with no line breaks. The decoded limit is 8 MiB.
+
+```json
+{
+  "jsonrpc": "2.0",
+  "id": 1,
+  "method": "tools/call",
+  "params": {
+    "name": "upload_finding_image",
+    "arguments": {
+      "auditId": "<audit ID>",
+      "findingId": "<finding ID>",
+      "field": "poc",
+      "name": "evidence.png",
+      "caption": "Observed response",
+      "dataUrl": "data:image/png;base64,<encoded PNG bytes>"
+    }
+  }
+}
+```
+
+The tool returns `imageId`, `field`, and `caption`. It appends to the selected field and reuses an existing attachment if you repeat the same upload with the same caption. Supported fields are `description`, `observation`, `poc`, `remediation`, and `retestEvidence`. If you omit the caption, it defaults to the file name without its extension.
+
+The image appears in the finding editor. For DOCX output, the report template needs image placeholders for the selected field. [DOCX template syntax](docxtemplate.md#html-values-from-text-editors)
+
+REST clients can send `field`, `name`, `caption`, and `dataUrl` to `POST /api/audits/{auditId}/findings/{findingId}/images`. The caller needs finding edit and image creation permissions.

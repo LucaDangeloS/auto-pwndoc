@@ -304,12 +304,14 @@ const DEFAULT_DIFF_FIELDS = [
 
 const PROOF_DIFF_FIELD = { key: 'poc', label: 'fieldPoc', type: 'html' };
 
-function diffFieldsForMode(isProofMode, result) {
+function diffFieldsForMode(isProofMode, result, defaultCvssVersion) {
+  const inactiveCvssField = (result?.defaultCvssVersion || defaultCvssVersion) === '4.0' ? 'cvssv3' : 'cvssv4';
+  const fields = DEFAULT_DIFF_FIELDS.filter(field => field.key !== inactiveCvssField);
   return isProofMode
-    ? DEFAULT_DIFF_FIELDS
+    ? fields
         .filter(field => field.key !== 'observation')
         .concat(result && result.generatedFromProof ? [PROOF_DIFF_FIELD] : [])
-    : DEFAULT_DIFF_FIELDS;
+    : fields;
 }
 
 export default defineComponent({
@@ -355,7 +357,7 @@ export default defineComponent({
       return `<em class="text-grey-5">${this.$t('empty')}</em>`;
     },
     diffFields() {
-      return diffFieldsForMode(this.isProofMode, this.selected);
+      return diffFieldsForMode(this.isProofMode, this.selected, this.$settings?.report?.public?.defaultCvssVersion);
     }
   },
 
@@ -384,7 +386,7 @@ export default defineComponent({
       const selected = this.results && this.selectedIndex !== null
         ? this.results[this.selectedIndex]
         : null;
-      const map = diffFieldsForMode(this.isProofMode, selected).reduce((acc, field) => {
+      const map = diffFieldsForMode(this.isProofMode, selected, this.$settings?.report?.public?.defaultCvssVersion).reduce((acc, field) => {
         acc[field.key] = false;
         return acc;
       }, {});

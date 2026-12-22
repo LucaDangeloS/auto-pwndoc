@@ -4,11 +4,12 @@ import Breadcrumb from 'components/breadcrumb';
 
 import AuditService from '@/services/audit';
 import Utils from '@/services/utils';
-import DataService from '@/services/data';
+import { applyPublishedFields } from '@/services/live-audit-fields';
 import { $t } from '@/boot/i18n'
 
 export default {
     props: {
+        parentAudit: Object,
         frontEndAuditState: Number,
         parentState: String,
         parentApprovals: Array
@@ -16,26 +17,7 @@ export default {
     data: () => {
         return {
             auditId: null,
-            audit: {
-                // scope: []
-            },
-            audit: {
-                creator: {},
-                name: "",
-                auditType: "",
-                client: {},
-                company: {},
-                collaborators: [],
-                reviewers: [],
-                date: "",
-                date_start: "",
-                date_end: "",
-                scope: [],
-                language: "",
-                template: "",
-                customFields: [],
-                approvals: []
-            },
+            audit: { name: '', auditType: '', scope: [] },
             auditOrig: {},
             // List of available targets for select options
             targetsOptions: [],
@@ -64,22 +46,32 @@ export default {
         Breadcrumb
     },
 
+    watch: {
+        parentAudit: {
+            immediate: true,
+            handler(audit) {
+                if (!audit?._id) return;
+                const oldScope = this.audit.scope;
+                this.auditOrig = applyPublishedFields(this.audit, this.auditOrig, {
+                    name: audit.name,
+                    auditType: audit.auditType,
+                    scope: audit.scope || [],
+                });
+                if (oldScope !== this.audit.scope) this.currentHost = null;
+            },
+        },
+    },
+
     mounted: function() {
         this.auditId = this.$route.params.auditId;
-	// Load general audit data first (including scopes), then network data
-        this.getAuditGeneral()
-        .then(() => {
-            return this.getAuditNetwork();
-        });
         this.$socket.emit('menu', {menu: 'network', room: this.auditId});
 
         // save on ctrl+s
-        var lastSave = 0;
         document.addEventListener('keydown', this._listener, false)
 
     },
 
-    destroyed: function() {
+    beforeUnmount: function() {
         document.removeEventListener('keydown', this._listener, false)
     },
 
@@ -117,34 +109,12 @@ export default {
             }
         },
 
-        // Get Audit datas from uuid
-        getAuditNetwork: function() {
-	    return AuditService.getAuditNetwork(this.auditId)
-            .then((data) => {
-                this.audit = data.data.datas;
-                // Merge network audit data with existing audit data, preserving general data like scopes
-		Object.assign(this.audit, data.data.datas);
-                this.auditOrig = this.$_.cloneDeep(this.audit);
-            })
-            .catch((err) => {
-                console.log(err)
-            })
-        },
-        getAuditGeneral: function() {
-	    return AuditService.getAuditGeneral(this.auditId)
-            .then((data) => {
-                this.audit = data.data.datas;
-		this.auditOrig = this.$_.cloneDeep(this.audit);
-            })
-            .catch((err) => {              
-                console.log(err.response)
-            })
-        },
         // Save Audit
         updateAuditNetwork: function() {
-            AuditService.updateAuditNetwork(this.auditId, this.audit)
+            const scope = this.$_.cloneDeep(this.audit.scope);
+            AuditService.updateAuditNetwork(this.auditId, { scope })
             .then(() => {
-                this.auditOrig = this.$_.cloneDeep(this.audit);
+                this.auditOrig.scope = scope;
                 Notify.create({
                     message: $t('msg.auditUpdateOk'),
                     color: 'positive',

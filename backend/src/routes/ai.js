@@ -10,6 +10,7 @@ module.exports = function(app) {
     var Settings = require('mongoose').model('Settings');
     var CVSS40 = require('../lib/cvsscalc40');
     var CVSS31 = require('../lib/cvsscalc31');
+    const defaultCvss = require('../lib/default-cvss');
 
     async function getAiSettings() {
         var settings = await Settings.getAll();
@@ -163,43 +164,6 @@ module.exports = function(app) {
         return validated;
     }
 
-    function parseCvss31Vector(vector) {
-        if (!vector || !vector.startsWith('CVSS:3.1/')) return null;
-        return vector.split('/').slice(1).reduce((acc, part) => {
-            var pieces = part.split(':');
-            if (pieces.length === 2) acc[pieces[0]] = pieces[1];
-            return acc;
-        }, {});
-    }
-
-    function cvss31ToCvss40Fallback(cvss31Vector) {
-        var metrics = parseCvss31Vector(cvss31Vector);
-        if (!metrics) return '';
-        var impact = value => ({ H: 'H', L: 'L', N: 'N' }[value] || 'N');
-        var scopeChanged = metrics.S === 'C';
-        var vector = [
-            'CVSS:4.0',
-            `AV:${metrics.AV || 'N'}`,
-            `AC:${metrics.AC || 'L'}`,
-            'AT:N',
-            `PR:${metrics.PR || 'N'}`,
-            `UI:${metrics.UI === 'R' ? 'A' : 'N'}`,
-            `VC:${impact(metrics.C)}`,
-            `VI:${impact(metrics.I)}`,
-            `VA:${impact(metrics.A)}`,
-            `SC:${scopeChanged ? impact(metrics.C) : 'N'}`,
-            `SI:${scopeChanged ? impact(metrics.I) : 'N'}`,
-            `SA:${scopeChanged ? impact(metrics.A) : 'N'}`
-        ].join('/');
-
-        try {
-            var parsed = CVSS40.calculateCVSSFromVector(vector);
-            return parsed && parsed.success ? vector : '';
-        } catch (_) {
-            return '';
-        }
-    }
-
     function normalizeReferences(value) {
         var text = String(value || '');
         var matches = text.match(/https?:\/\/[^\s<>"')\]]+/gi) || [];
@@ -265,14 +229,7 @@ module.exports = function(app) {
             resolvedFindingReferences: approved.currentReferences
         };
 
-        // Score against the configured CVSS version and preserve the other value.
-        var defaultCvssVersion = '3.1';
-        try {
-            var fullSettings = await Settings.getAll();
-            defaultCvssVersion = fullSettings?.report?.public?.defaultCvssVersion || defaultCvssVersion;
-        } catch (_) { /* keep 3.1 */ }
-        var scoreField = defaultCvssVersion === '4.0' ? 'cvssv4' : 'cvssv3';
-        var scoreVersion = scoreField === 'cvssv4' ? '4.0' : '3.1';
+        const {field: scoreField, version: scoreVersion} = defaultCvss(await Settings.getAll());
         var currentScore = scoreField === 'cvssv4' ? findingCvssv4 : findingCvssv3;
 
         var generatedTitle = await generateProofFieldMaybe('title', findingTitle, generationContext, aiSettings, shouldOverwrite);
@@ -307,10 +264,6 @@ module.exports = function(app) {
         if (!score) {
             score = normalizeCvssVector(await generateProofField(scoreField, generationContext, aiSettings), scoreVersion);
         }
-        var cvssv3 = scoreField === 'cvssv3' ? score : findingCvssv3 || '';
-        var cvssv4 = (scoreField === 'cvssv4' ? score : normalizeCvssVector(findingCvssv4, '4.0'))
-            || cvss31ToCvss40Fallback(cvssv3);
-
         return {
             vulnId: '__generated_from_proof__',
             generatedFromProof: true,
@@ -322,8 +275,8 @@ module.exports = function(app) {
             description,
             ...referencesAndRemediation,
             poc,
-            cvssv3,
-            cvssv4
+            defaultCvssVersion: scoreVersion,
+            [scoreField]: score
         };
     }
 

@@ -33,23 +33,17 @@ ImageSchema.statics.getOne = (imageId) => {
 
 // Create image
 ImageSchema.statics.create = (image) => {
-    return new Promise((resolve, reject) => {
-        var query = Image.findOne({value: image.value})
-        query.exec()
-        .then(row => {
-            if (row)
-                return row
-            query = new Image(image)
-            return query.save()
-        })
-        .then((row) => {
-            resolve({_id: row._id})
-        })
-        .catch((err) => {
-            console.log(err)
-            reject(err)
-        })
+    const now = new Date();
+    return Image.findOneAndUpdate(
+        {value: image.value},
+        {$setOnInsert: {...image, createdAt: now, updatedAt: now}},
+        {upsert: true, new: true, runValidators: true, timestamps: false, projection: {_id: 1}}
+    ).exec()
+    .catch(err => {
+        if (err.code === 11000) return Image.findOne({value: image.value}).select('_id').orFail().exec();
+        throw err;
     })
+    .then(row => ({_id: row._id}));
 }
 
 // Delete image

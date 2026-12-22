@@ -3,6 +3,7 @@ module.exports = function(app) {
     var Response = require('../lib/httpResponse.js')
     var Image = require('mongoose').model('Image')
     var acl = require('../lib/auth').acl
+    const { imageCaptionFromFilename } = require('../lib/finding-image')
 
     // Get image
     app.get("/api/images/:imageId", acl.hasPermission('images:read'), function(req, res) {
@@ -37,7 +38,7 @@ module.exports = function(app) {
         if (req.body.auditId) image.auditId = req.body.auditId
 
         Image.create(image)
-        .then(data => Response.Created(res, data))
+        .then(data => Response.Created(res, {...data, caption: imageCaptionFromFilename(image.name)}))
         .catch(err => Response.Internal(res, err))
     })
 

@@ -9,6 +9,7 @@ import AiDiffModal from 'components/ai-diff-modal.vue';
 import { applyAiResult } from 'components/ai-assistant';
 
 import AuditService from '@/services/audit';
+import { applyPublishedFields } from '@/services/live-audit-fields';
 import Utils from '@/services/utils';
 import {
     notifyError,
@@ -52,7 +53,6 @@ export default {
             informativeSummary: '',
         },
         executiveSummaryOrig: {},
-        loading: false,
         saving: false,
         aiReviewOpen: false,
         aiReviews: [],
@@ -63,6 +63,10 @@ export default {
     }),
 
     computed: {
+        loading() {
+            return !this.audit?._id;
+        },
+
         riskOptions() {
             const colors = this.$settings?.report?.public?.cvssColors || {};
             return [
@@ -155,9 +159,22 @@ export default {
 
     },
 
+    watch: {
+        audit: {
+            immediate: true,
+            handler(audit) {
+                if (!audit?._id) return;
+                const published = Object.fromEntries(Object.keys(this.executiveSummary)
+                    .map(field => [field, audit.executiveSummary?.[field] || '']));
+                this.executiveSummaryOrig = applyPublishedFields(
+                    this.executiveSummary, this.executiveSummaryOrig, published
+                );
+            },
+        },
+    },
+
     mounted() {
         this.auditId = this.$route.params.auditId;
-        this.getExecutiveSummary();
         this.$socket.emit('menu', { menu: 'general', room: this.auditId });
         document.addEventListener('keydown', this._listener, false);
     },
@@ -191,35 +208,15 @@ export default {
             }
         },
 
-        getExecutiveSummary() {
-            this.loading = true;
-            AuditService.getAuditGeneral(this.auditId)
-                .then(res => {
-                    const data = res.data.datas;
-                    if (data.executiveSummary) {
-                        this.executiveSummary = {
-                            overallRisk:        data.executiveSummary.overallRisk        || '',
-                            summary:            data.executiveSummary.summary            || '',
-                            criticalSummary:    data.executiveSummary.criticalSummary    || '',
-                            highSummary:        data.executiveSummary.highSummary        || '',
-                            mediumSummary:      data.executiveSummary.mediumSummary      || '',
-                            lowSummary:         data.executiveSummary.lowSummary         || '',
-                            informativeSummary: data.executiveSummary.informativeSummary || '',
-                        };
-                    }
-                    this.executiveSummaryOrig = _.cloneDeep(this.executiveSummary);
-                })
-                .catch(err => console.error(err))
-                .finally(() => { this.loading = false; });
-        },
-
         save() {
+            if (this.loading || this.saving) return;
             Utils.syncEditors(this.$refs);
             this.saving = true;
             nextTick(() => {
-                AuditService.updateAuditGeneral(this.auditId, { executiveSummary: this.executiveSummary })
+                const executiveSummary = _.cloneDeep(this.executiveSummary);
+                AuditService.updateAuditGeneral(this.auditId, { executiveSummary })
                     .then(() => {
-                        this.executiveSummaryOrig = _.cloneDeep(this.executiveSummary);
+                        this.executiveSummaryOrig = executiveSummary;
                         notifySuccess('msg.auditUpdateOk');
                     })
                     .catch(err => {

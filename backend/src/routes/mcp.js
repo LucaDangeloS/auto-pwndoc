@@ -10,7 +10,10 @@ module.exports = function(app) {
     var CVSS40 = require('../lib/cvsscalc40');
     var Settings = require('mongoose').model('Settings');
     var { getFieldGenerationPrompts } = require('../lib/ai-service');
-    var { buildReportStyleGuide, buildFindingFieldsDoc } = require('../lib/mcp-guidance');
+    var { buildReportStyleGuide, buildFindingFieldsDoc, EXECUTIVE_SUMMARY_GUIDANCE, FINDING_SCOPE_GUIDANCE } = require('../lib/mcp-guidance');
+    const { SEVERITY_FIELDS } = require('../lib/executive-summary');
+    const defaultCvss = require('../lib/default-cvss');
+    const { FINDING_IMAGE_FIELDS } = require('../lib/finding-image');
 
     var SERVER_INFO = {
         name: 'autopwndoc-mcp',
@@ -24,9 +27,9 @@ module.exports = function(app) {
         return (row && Array.isArray(row.taxonomies) && row.taxonomies[0]) || {};
     }
 
-    function findingSeverity(finding) {
+    function findingSeverity(finding, cvss) {
         try {
-            if (finding.cvssv4) {
+            if (cvss.field === 'cvssv4' && finding.cvssv4) {
                 var r4 = CVSS40.calculateCVSSFromVector(finding.cvssv4);
                 if (r4 && r4.success) return { cvssScore: parseFloat(r4.baseMetricScore), severity: r4.baseSeverity };
             }
@@ -40,6 +43,19 @@ module.exports = function(app) {
         return { cvssScore: null, severity: 'N/A' };
     }
 
+    function cvssSchema(field) {
+        const version = field === 'cvssv4' ? '4.0' : '3.1';
+        return {type: 'string', pattern: `^(?:CVSS:${version.replace('.', '\\.')}\/.+)?$`};
+    }
+
+    function validCvssValue(value, cvss) {
+        if (typeof value !== 'string') return false;
+        if (!value) return true;
+        if (!value.startsWith(`CVSS:${cvss.version}/`)) return false;
+        const calculator = cvss.field === 'cvssv4' ? CVSS40 : CVSS31;
+        return calculator.calculateCVSSFromVector(value).success;
+    }
+
     const focusedUpdates = {
         update_finding_title: { finding: true, field: 'title', label: 'title' },
         update_finding_description: { finding: true, field: 'description', label: 'description' },
@@ -48,21 +64,23 @@ module.exports = function(app) {
         update_finding_remediation: { finding: true, field: 'remediation', label: 'remediation' },
         update_finding_retest_evidence: { finding: true, field: 'retestEvidence', label: 'retest evidence' },
         update_finding_references: { finding: true, field: 'references', label: 'references' },
+        update_finding_scope: { finding: true, field: 'scope', label: 'affected assets' },
         update_finding_cvssv3: { finding: true, field: 'cvssv3', label: 'CVSS 3.1 vector' },
         update_finding_cvssv4: { finding: true, field: 'cvssv4', label: 'CVSS 4.0 vector' },
         update_audit_executive_summary: { field: 'executiveSummary', label: 'executive summary body', summaryKey: 'summary' },
         update_audit_retest_summary: { field: 'retestSummary', label: 'retest summary' },
-        ...Object.fromEntries(['critical', 'high', 'medium', 'low', 'informative'].map(severity => {
-            const field = severity + 'Summary';
+        ...Object.fromEntries(Object.entries(SEVERITY_FIELDS).map(([field, label]) => {
+            const severity = label.toLowerCase();
             return ['update_audit_' + severity + '_summary', { field, label: severity + ' severity summary', summaryKey: field }];
         }))
     };
 
     function focusedTool(name, spec, aiPromptSettings) {
-        const { finding, field, label } = spec;
-        const [system, user] = getFieldGenerationPrompts(field, aiPromptSettings);
-        const description = [
-            'Use the integrated generation templates below as writing guidance. Substitute the tags with the current audit and field context.',
+        const { finding, field, label, summaryKey } = spec;
+        const [system, user] = field === 'scope' ? [] : getFieldGenerationPrompts(field, aiPromptSettings);
+        const description = field === 'scope' ? FINDING_SCOPE_GUIDANCE : [
+            summaryKey ? EXECUTIVE_SUMMARY_GUIDANCE
+                : 'Use the integrated generation templates below as writing guidance. Substitute the tags with the current audit and field context.',
             'System prompt:\n' + system,
             'User prompt:\n' + user
         ].join('\n\n');
@@ -71,11 +89,13 @@ module.exports = function(app) {
         properties[field] = field === 'references'
             ? { type: 'array', items: { type: 'string' }, description }
             : { type: 'string', description };
+        if (field === 'cvssv3' || field === 'cvssv4') Object.assign(properties[field], cvssSchema(field));
         if (field === 'title') properties[field].minLength = 1;
 
         return {
             name,
-            description: 'Replace only the ' + label + ' in ' + (finding ? 'a finding.' : 'an audit.'),
+            description: 'Replace only the ' + label + ' in ' + (finding ? 'a finding.' : 'an audit.') +
+                (summaryKey ? ' Call get_audit_executive_summary_context first and follow the field prompts.' : ''),
             inputSchema: {
                 type: 'object',
                 properties,
@@ -103,9 +123,19 @@ module.exports = function(app) {
         return callTool(name, { auditId: args.auditId, findingId: args.findingId, fields }, actor);
     }
 
-    function buildTools(findingFieldsDoc, aiPromptSettings) {
+    function buildTools(findingFieldsDoc, aiPromptSettings, cvss) {
+        const fieldsSchema = {
+            type: 'object',
+            properties: {
+                [cvss.field]: {...cvssSchema(cvss.field), description: `CVSS ${cvss.version} vector, the configured default.`},
+                scope: {type: 'string', description: FINDING_SCOPE_GUIDANCE}
+            },
+            not: {required: [cvss.inactiveField]}
+        };
         return [
-            ...Object.entries(focusedUpdates).map(([name, spec]) => focusedTool(name, spec, aiPromptSettings)),
+            ...Object.entries(focusedUpdates)
+                .filter(([, spec]) => spec.field !== cvss.inactiveField)
+                .map(([name, spec]) => focusedTool(name, spec, aiPromptSettings)),
             {
             name: 'list_audits',
             description: 'List audits visible to the user who owns the MCP API key. Optionally filter by finding title. Returns id, name, date, client, language, template, type, state, creator, and collaborators for each audit.',
@@ -116,11 +146,21 @@ module.exports = function(app) {
         },
         {
             name: 'get_audit',
-            description: 'Get the full audit document including metadata and all findings. Each finding in the response includes a computed cvssScore (number) and severity (Critical/High/Medium/Low/None/N/A) alongside its raw CVSS vectors, so you can scan findings by title and severity without extra calls. Text fields (description, poc, etc.) are present but can be large — use get_all_findings or get_finding when you need to work with finding content.',
+            description: 'Get the full audit, including the configured defaultCvssVersion and all findings. Each finding includes a computed CVSS score and severity alongside its saved vectors. For just the findings, use get_all_findings or get_finding.',
             inputSchema: {
                 type: 'object',
                 required: ['auditId'],
                 properties: { auditId: { type: 'string' } }
+            }
+        },
+        {
+            name: 'get_audit_executive_summary_context',
+            description: 'Get the context used by the local executive summary editor. Returns the audit language, selected risk, audit context, current executive summary body and complete findings digest. Each severity field includes its applicability, existing text, the findings for that band, and the exact localized sentence prefix already rendered by the report. Call this before drafting an executive or severity summary.',
+            inputSchema: {
+                type: 'object',
+                required: ['auditId'],
+                properties: { auditId: { type: 'string', minLength: 1 } },
+                additionalProperties: false
             }
         },
         {
@@ -129,7 +169,7 @@ module.exports = function(app) {
             inputSchema: {
                 type: 'object',
                 required: ['auditId', 'fields'],
-                properties: { auditId: { type: 'string' }, fields: { type: 'object', description: 'General audit fields. An executiveSummary object replaces the whole summary. Use the focused audit tools to edit a single summary.' } }
+                properties: { auditId: { type: 'string' }, fields: { type: 'object', description: 'General audit fields. An executiveSummary object replaces the whole summary. Get the executive summary context first and follow the focused tools’ field prompts. Use a focused tool to edit a single summary.' } }
             }
         },
         {
@@ -188,7 +228,7 @@ module.exports = function(app) {
             inputSchema: {
                 type: 'object',
                 required: ['auditId', 'fields'],
-                properties: { auditId: { type: 'string' }, fields: { type: 'object', description: 'Finding fields. Must include title. See tool description for all available fields and the HTML format requirement.' } }
+                properties: { auditId: { type: 'string' }, fields: { ...fieldsSchema, description: 'Finding fields. Must include title. See tool description for all available fields and the HTML format requirement.' } }
             }
         },
         {
@@ -197,7 +237,24 @@ module.exports = function(app) {
             inputSchema: {
                 type: 'object',
                 required: ['auditId', 'findingId', 'fields'],
-                properties: { auditId: { type: 'string' }, findingId: { type: 'string' }, fields: { type: 'object', description: 'Fields to update. Use a focused update_finding_* tool for the generation prompt for an individual field.' } }
+                properties: { auditId: { type: 'string' }, findingId: { type: 'string' }, fields: { ...fieldsSchema, description: 'Fields to update. Use a focused update_finding_* tool for the guidance for an individual field.' } }
+            }
+        },
+        {
+            name: 'upload_finding_image',
+            description: 'Upload an existing PNG or JPEG and append it to a finding text field. The image appears in the editor and in reports whose templates include image placeholders for that field. Pass locally read image bytes as a base64 data URL. Repeating the same attachment to the same field with the same caption is safe.',
+            inputSchema: {
+                type: 'object',
+                required: ['auditId', 'findingId', 'field', 'name', 'dataUrl'],
+                properties: {
+                    auditId: {type: 'string', minLength: 1},
+                    findingId: {type: 'string', minLength: 1},
+                    field: {type: 'string', enum: FINDING_IMAGE_FIELDS},
+                    name: {type: 'string', minLength: 1, maxLength: 255, description: 'File name. The default caption omits the extension.'},
+                    dataUrl: {type: 'string', description: 'Base64 data URL beginning with data:image/png;base64, or data:image/jpeg;base64,. The decoded image may be up to 8 MiB.'},
+                    caption: {type: 'string', maxLength: 500}
+                },
+                additionalProperties: false
             }
         },
         {
@@ -282,7 +339,8 @@ module.exports = function(app) {
                         resolve(parsed && parsed.datas !== undefined ? parsed.datas : parsed);
                     }
                     else {
-                        reject({ statusCode: res.statusCode, body: parsed });
+                        const message = typeof parsed?.datas === 'string' ? parsed.datas : `API request failed with status ${res.statusCode}`;
+                        reject(new Error(message));
                     }
                 });
             });
@@ -316,10 +374,15 @@ module.exports = function(app) {
         }
         if (name === 'get_audit') {
             var audit = await internalRequest('GET', '/api/audits/' + encodeURIComponent(args.auditId), undefined, actor);
+            const cvss = defaultCvss(await Settings.getAll());
             if (audit && Array.isArray(audit.findings)) {
-                audit.findings = audit.findings.map(f => Object.assign({}, f, findingSeverity(f)));
+                audit.findings = audit.findings.map(f => Object.assign({}, f, findingSeverity(f, cvss)));
             }
-            return audit;
+            return {...audit, defaultCvssVersion: cvss.version};
+        }
+        if (name === 'get_audit_executive_summary_context') {
+            if (typeof args.auditId !== 'string' || !args.auditId.trim()) throw new Error('auditId is required');
+            return internalRequest('GET', '/api/audits/' + encodeURIComponent(args.auditId) + '/executive-summary-context', undefined, actor);
         }
         if (name === 'update_audit_general') {
             return internalRequest('PUT', '/api/audits/' + encodeURIComponent(args.auditId) + '/general', args.fields || {}, actor);
@@ -332,9 +395,10 @@ module.exports = function(app) {
         }
         if (name === 'list_findings') {
             var audit = await internalRequest('GET', '/api/audits/' + encodeURIComponent(args.auditId), undefined, actor);
+            const cvss = defaultCvss(await Settings.getAll());
             return (audit.findings || []).map(finding => {
                 var taxonomy = firstTaxonomy(finding);
-                var sev = findingSeverity(finding);
+                var sev = findingSeverity(finding, cvss);
                 return {
                     _id: finding._id,
                     identifier: finding.identifier,
@@ -358,16 +422,27 @@ module.exports = function(app) {
         }
         if (name === 'get_all_findings') {
             var audit = await internalRequest('GET', '/api/audits/' + encodeURIComponent(args.auditId), undefined, actor);
-            return (audit.findings || []).map(f => Object.assign({}, f, findingSeverity(f)));
+            const cvss = defaultCvss(await Settings.getAll());
+            return (audit.findings || []).map(f => Object.assign({}, f, findingSeverity(f, cvss)));
         }
         if (name === 'get_finding') {
             return internalRequest('GET', '/api/audits/' + encodeURIComponent(args.auditId) + '/findings/' + encodeURIComponent(args.findingId), undefined, actor);
         }
         if (name === 'create_finding') {
+            await checkFindingCvssFields(args.fields);
             return internalRequest('POST', '/api/audits/' + encodeURIComponent(args.auditId) + '/findings', args.fields || {}, actor);
         }
         if (name === 'update_finding') {
+            await checkFindingCvssFields(args.fields);
             return internalRequest('PUT', '/api/audits/' + encodeURIComponent(args.auditId) + '/findings/' + encodeURIComponent(args.findingId), args.fields || {}, actor);
+        }
+        if (name === 'upload_finding_image') {
+            const {auditId, findingId, field, name, dataUrl, caption} = args;
+            if (typeof auditId !== 'string' || !auditId.trim() || typeof findingId !== 'string' || !findingId.trim()) {
+                throw new Error('auditId and findingId are required');
+            }
+            const path = '/api/audits/' + encodeURIComponent(auditId) + '/findings/' + encodeURIComponent(findingId) + '/images';
+            return internalRequest('POST', path, {field, name, dataUrl, caption}, actor);
         }
         if (name === 'delete_finding') {
             return internalRequest('DELETE', '/api/audits/' + encodeURIComponent(args.auditId) + '/findings/' + encodeURIComponent(args.findingId), undefined, actor);
@@ -389,6 +464,7 @@ module.exports = function(app) {
             if (!detail) throw new Error('Vulnerability detail not found');
             var taxonomy = firstTaxonomy(vulnerability);
 
+            const cvss = defaultCvss(await Settings.getAll());
             var fields = {
                 title: detail.title,
                 taxonomies: vulnerability.taxonomies || [],
@@ -398,8 +474,8 @@ module.exports = function(app) {
                 remediation: detail.remediation,
                 references: detail.references || [],
                 customFields: detail.customFields || [],
-                cvssv3: vulnerability.cvssv3,
-                cvssv4: vulnerability.cvssv4,
+                ...(vulnerability[cvss.field] && validCvssValue(vulnerability[cvss.field], cvss)
+                    ? {[cvss.field]: vulnerability[cvss.field]} : {}),
                 priority: vulnerability.priority,
                 remediationComplexity: vulnerability.remediationComplexity,
                 category: taxonomy.type || ''
@@ -410,9 +486,15 @@ module.exports = function(app) {
         throw new Error('Unknown tool: ' + name);
     }
 
-    async function getMcpGuidance() {
-        var settings = await Settings.getAll();
-        return settings && settings.mcp && settings.mcp.guidance;
+    async function checkFindingCvssFields(fields) {
+        if (!fields || !['cvssv3', 'cvssv4'].some(field => Object.hasOwn(fields, field))) return;
+        const cvss = defaultCvss(await Settings.getAll());
+        if (Object.hasOwn(fields, cvss.inactiveField)) {
+            throw new Error(`The configured CVSS version is ${cvss.version}. Use the ${cvss.field} field.`);
+        }
+        if (!validCvssValue(fields[cvss.field], cvss)) {
+            throw new Error(`Provide a valid CVSS ${cvss.version} vector or an empty string.`);
+        }
     }
 
     async function handleMessage(message, actor) {
@@ -422,12 +504,12 @@ module.exports = function(app) {
 
         try {
             if (message.method === 'initialize') {
-                var guidance = await getMcpGuidance();
+                const settings = await Settings.getAll();
                 return response(message.id, {
                     protocolVersion: PROTOCOL_VERSION,
                     capabilities: { tools: {} },
                     serverInfo: SERVER_INFO,
-                    instructions: buildReportStyleGuide(guidance)
+                    instructions: buildReportStyleGuide(settings?.mcp?.guidance)
                 });
             }
             if (message.method === 'ping') {
@@ -435,7 +517,8 @@ module.exports = function(app) {
             }
             if (message.method === 'tools/list') {
                 var settings = await Settings.getAll();
-                return response(message.id, { tools: buildTools(buildFindingFieldsDoc(settings?.mcp?.guidance), settings?.ai?.private || {}) });
+                const cvss = defaultCvss(settings);
+                return response(message.id, { tools: buildTools(buildFindingFieldsDoc(settings?.mcp?.guidance, cvss), settings?.ai?.private || {}, cvss) });
             }
             if (message.method === 'tools/call') {
                 var params = message.params || {};

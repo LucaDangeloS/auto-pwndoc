@@ -55,7 +55,7 @@ const HIGHLIGHT_COLOR_MAP = {
 
 
 
-function html2ooxml(html, style = "", listIds = []) {;
+function html2ooxml(html, style = "", listIds = [], scopeBulletId) {
   if (html === "") return html;
   if (!html.match(/^<.+>/)) html = `<p>${html}</p>`;
   let doc = new docx.Document({ sections: [] });
@@ -84,22 +84,12 @@ function html2ooxml(html, style = "", listIds = []) {;
       onopentag(tag, attribs) {
         switch (tag) {
           case 'h1':
-            cParagraph = new docx.Paragraph({ heading: "Heading1" });
-            break;
           case 'h2':
-            cParagraph = new docx.Paragraph({ heading: "Heading2" });
-            break;
           case 'h3':
-            cParagraph = new docx.Paragraph({ heading: "Heading3" });
-            break;
           case 'h4':
-            cParagraph = new docx.Paragraph({ heading: "Heading4" });
-            break;
           case 'h5':
-            cParagraph = new docx.Paragraph({ heading: "Heading5" });
-            break;
           case 'h6':
-            cParagraph = new docx.Paragraph({ heading: "Heading6" });
+            cParagraph = new docx.Paragraph({ ...(scopeBulletId && cParagraphProperties), heading: 'Heading' + tag[1] });
             break;
           case 'div':
           case 'p':
@@ -203,7 +193,7 @@ function html2ooxml(html, style = "", listIds = []) {;
             if (bullet_state.length > 0) {
               // We're in a bullet list - use existing template definition (numId="1")
               let bulletLevel = Math.min(bullet_state.length - 1, 8);
-              const bulletId = 1; // Use existing template definition
+              const bulletId = scopeBulletId || 1;
               cParagraphProperties.numbering = { reference: bulletId, level: bulletLevel };
             } else if (list_state.length > 0) {
               // We're in a numbered list

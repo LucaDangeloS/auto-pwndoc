@@ -7,8 +7,7 @@ const api = axios.create({
   baseURL: `${window.location.origin}/api`
 })
 
-let refreshPending = false
-let requestsQueue = []
+let refreshPromise = null
 
 // Redirect to login if response is 401 (Unauthenticated)
 api.interceptors.response.use(
@@ -20,57 +19,53 @@ api.interceptors.response.use(
     }
 
     const originalRequest = error.config
+    const requestUrl = '/' + (originalRequest.url || '').replace(/^\/+/, '')
 
     // **** 401 exceptions to avoid infinite loop
 
     // 401 after User.refreshToken function call
-    if (error.response.status === 401 && originalRequest.url.endsWith('/users/refreshtoken')) {
+    if (error.response.status === 401 && requestUrl.endsWith('/users/refreshtoken')) {
       User.clear()
       return Promise.reject(error)
     }
 
     // 401 after login request
-    if (error.response.status === 401 && originalRequest.url.endsWith('/users/token')) {
+    if (error.response.status === 401 && requestUrl.endsWith('/users/token')) {
       return Promise.reject(error)
     }
 
     // 401 after settings request (needed since it is called on app loading)
-    if (error.response.status === 401 && originalRequest.url.endsWith('/settings/public')) {
+    if (error.response.status === 401 && requestUrl.endsWith('/settings/public')) {
       return Promise.reject(error)
     }
 
     // 401 after totp
-    if (error.response.status === 401 && originalRequest.url.endsWith('/users/totp')) {
+    if (error.response.status === 401 && requestUrl.endsWith('/users/totp')) {
       return Promise.reject(error)
     }
 
     // 401 after wrong password on profile
-    if (error.response.status === 401 && originalRequest.url.endsWith('/users/me')) {
+    if (error.response.status === 401 && originalRequest.method === 'put' &&
+        requestUrl.endsWith('/users/me') && error.response.data?.datas === 'Current password is invalid') {
       return Promise.reject(error)
     }
 
     // **** End of exceptions
 
     // All other 401 calls
-    if (error.response.status === 401) {
-      if (!refreshPending) {
-        refreshPending = true
-        return api.get('/users/refreshtoken')
-          .then(() => {
-            requestsQueue.forEach(e => e())
-            requestsQueue = []
-          })
+    if (error.response.status === 401 && !originalRequest.retriedAfterRefresh) {
+      originalRequest.retriedAfterRefresh = true
+      if (!refreshPromise) {
+        refreshPromise = api.get('/users/refreshtoken')
           .catch(err => {
             Router.push('/login')
             return Promise.reject(err)
           })
           .finally(() => {
-            refreshPending = false
+            refreshPromise = null
           })
       }
-      return new Promise((resolve) => {
-        requestsQueue.push(() => resolve(api.request(originalRequest)))
-      })
+      return refreshPromise.then(() => api.request(originalRequest))
     }
     return Promise.reject(error)
   }

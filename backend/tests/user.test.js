@@ -185,6 +185,34 @@ module.exports = function(request, app) {
         expect(response.body.datas).toEqual(expect.objectContaining(expected))
       })
 
+      it('Keeps the current password usable after a rejected password change', async () => {
+        const changePassword = (currentPassword, newPassword) => request(app).put('/api/users/me')
+          .set('Cookie', [`token=JWT ${userToken}`])
+          .send({currentPassword, newPassword, confirmPassword: newPassword});
+
+        expect((await changePassword('Wrong123', 'NewPassword123')).status).toBe(401);
+        expect((await changePassword('Password1', 'weak')).status).toBe(422);
+        expect((await changePassword('Password1', 'NewPassword123\n')).status).toBe(422);
+        expect((await request(app).post('/api/users/token')
+          .send({username: 'admin', password: 'Password1'})).status).toBe(200);
+      })
+
+      it('Authenticates after a self-service password change with leading and trailing spaces', async () => {
+        const newPassword = ' NewPassword123 ';
+        const changePassword = (currentPassword, password) => request(app).put('/api/users/me')
+          .set('Cookie', [`token=JWT ${userToken}`])
+          .send({currentPassword, newPassword: password, confirmPassword: password});
+        const login = password => request(app).post('/api/users/token').send({username: 'admin', password});
+
+        expect((await changePassword('Password1', newPassword)).status).toBe(200);
+        try {
+          expect((await login(newPassword)).status).toBe(200);
+          expect((await login(newPassword.trim())).status).toBe(401);
+        } finally {
+          expect((await changePassword(newPassword, 'Password1')).status).toBe(200);
+        }
+      })
+
       it('Update my profile', async () => {
         const expected = {
           username: 'admin',
@@ -213,6 +241,10 @@ module.exports = function(request, app) {
           ])
 
         expect(response.body.datas).toEqual(expect.objectContaining(expected))
+
+        const login = password => request(app).post('/api/users/token').send({username: 'admin', password});
+        expect((await login('Admin123')).status).toBe(200);
+        expect((await login('Password1')).status).toBe(401);
       })
 
       it('Update user profile', async () => {

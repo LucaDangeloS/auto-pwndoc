@@ -55,6 +55,8 @@ To handle images, HTML values with images are converted into an array of text an
                                     Image 1 - {caption}{/images}{/poc}
 ```
 
+Keep the `affected | convertHTML` placeholder in its own plain paragraph. The report generator supplies one native bullet per affected asset.
+
 ## Audit Object
 
 Use `{app_name}` for the application name entered in the General tab of a WSTG audit. The tag renders as empty text when no application name was entered.

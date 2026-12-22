@@ -41,6 +41,10 @@ Findings can be added either from saved Vulnerablities or by creating a new one.
 
 Findings can be classified with one or more approved taxonomy paths and are ordered according to the audit's configured finding sort settings. The editor provides definition, proof, details, remediation, custom-field, and—on retest audits—retest-evidence views.
 
+The findings list opens grouped by methodology category. Choose **Scope** to see groups from affected assets or **CVSS score** to see base severities and scores in descending order.
+
+People editing the same finding work in a shared draft. Edits appear live and the draft can be reopened before publication. **Save** publishes the shared draft to the audit and its reports.
+
 **DEFINITION**
 
 General definition of the vulnerability and any applicable custom fields.

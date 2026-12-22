@@ -62,6 +62,18 @@ export default {
     return  api.put(`audits/${auditId}/findings/${findingId}`, finding)
   },
 
+  getFindingDraft(auditId, findingId) {
+    return api.get(`audits/${auditId}/findings/${findingId}/draft`)
+  },
+
+  updateFindingDraft(auditId, findingId, fields) {
+    return api.patch(`audits/${auditId}/findings/${findingId}/draft`, fields)
+  },
+
+  saveFindingDraft(auditId, findingId) {
+    return api.post(`audits/${auditId}/findings/${findingId}/draft/save`)
+  },
+
   deleteFinding: function(auditId, findingId) {
     return  api.delete(`audits/${auditId}/findings/${findingId}`)
   },

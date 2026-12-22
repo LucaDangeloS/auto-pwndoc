@@ -679,6 +679,7 @@ import AiOverlay from './ai-overlay.vue';
 // TipTap v3 - Collaboration extensions
 import Collaboration from '@tiptap/extension-collaboration'
 import CollaborationCaret from '@tiptap/extension-collaboration-caret'
+import { ListItem } from '@tiptap/extension-list'
 import { HocuspocusProvider } from '@hocuspocus/provider'
 import * as Y from 'yjs'
 
@@ -764,6 +765,8 @@ export default defineComponent({
       type: String,
       default: '',
     },
+    scopeList: { type: Boolean, default: false },
+    findingDraft: Object,
     aiContext: {
       type: Object,
       default: function() { return {}; },
@@ -827,10 +830,11 @@ export default defineComponent({
 
   watch: {
     async modelValue(value) {
+      if (this.findingDraft) return;
       if (!this.collab && this.initialeDataUpdated) {
         // For non-collaborative editors, sync editor content whenever modelValue changes
         if (this.editor && this.editor.getHTML() !== value) {
-          this.editor.commands.setContent(value || '', false);
+          this.editor.commands.setContent(value || '', { emitUpdate: false });
         }
       } else {
         await this.updateInitialeValue(value)
@@ -847,7 +851,8 @@ export default defineComponent({
     if (this.modelValue === undefined || this.modelValue === null) {
       this.$emit('update:modelValue', '');
     }
-     const ydoc = new Y.Doc()
+     const ydoc = this.findingDraft?.document || new Y.Doc()
+     if (!this.findingDraft) this.ownedDocument = ydoc
      if(this.idUnique == '') {
       this.ClassEditor = uuidv4()
      } else {
@@ -863,6 +868,8 @@ export default defineComponent({
     let extensionEditor = [
         StarterKit.configure({
           codeBlock: false, // Disable standard codeBlock to use code block highlight
+          ...(this.findingDraft || this.collab ? { undoRedo: false } : {}),
+          ...(this.scopeList ? { listItem: false, orderedList: false } : {}),
         }),
 
         Highlight.configure({
@@ -902,7 +909,25 @@ export default defineComponent({
         }),
         AiAssistantExtension,
       ]
-     if(this.collab){
+     if (this.scopeList) {
+       extensionEditor.push(ListItem.extend({
+         content: '(paragraph|heading) block*',
+         addKeyboardShortcuts() {
+           return {
+             ...this.parent?.(),
+             Enter: () => (this.editor.isActive('listItem') && this.editor.state.selection.$from.parent.content.size === 0)
+               || this.editor.commands.splitListItem(this.name),
+           }
+         }
+       }))
+     }
+     if(this.findingDraft || this.collab){
+
+       if (this.findingDraft) {
+          this.provider = this.findingDraft.provider
+          this.state = true
+          this.status = 'connected'
+       } else {
 
        this.provider = new HocuspocusProvider({
         url: `wss://${window.location.hostname}${window.location.port != '' ? ':'+window.location.port : ''}/collab/`,
@@ -919,9 +944,10 @@ export default defineComponent({
         this.state=state.state
         console.log('ok',state.state)
       })
+       }
       extensionEditor.push(Collaboration.configure({
           document: ydoc,
-          field: this.fullId
+          field: this.findingDraft ? (this.fieldName || 'scope') : this.fullId
       }))
       extensionEditor.push(CollaborationCaret.configure({
           provider: this.provider,
@@ -940,7 +966,16 @@ export default defineComponent({
     this.editor = new Editor({
       editable: false,
       extensions: extensionEditor ,
+      onFocus: ({editor}) => {
+        if (this.scopeList && editor.isEditable && editor.isEmpty && !editor.isActive('bulletList')) {
+          editor.commands.toggleBulletList()
+        }
+      },
       onUpdate: ({editor}) => {
+        if (this.findingDraft) {
+          this.updateHTML();
+          return;
+        }
         this.countChange++
         if (this._userActive && this.state && this.initialeDataUpdated) {
           // The user has physically interacted with this editor, so a document
@@ -972,6 +1007,13 @@ export default defineComponent({
     window.addEventListener('autoCorrectionToggleChanged', this.autoCorrectionToggleListener);
 
     this.affixRelativeElement += "-" +  this.ClassEditor;
+    if (this.findingDraft) {
+      this.initialeDataUpdated = true;
+      this.editor.setEditable(this.editable);
+      this.updateHTML();
+      this.$emit('ready');
+      return;
+    }
     //this.editor.setOptions({ editable: this.editable });
     this.editor.setEditable(this.editable && this.initialeDataUpdated);
     
@@ -989,6 +1031,11 @@ export default defineComponent({
   },
 
   async beforeUnmount() {
+    if (this.findingDraft) {
+      window.removeEventListener('autoCorrectionToggleChanged', this.autoCorrectionToggleListener);
+      this.editor.destroy();
+      return;
+    }
     this._unmounting = true;
     // Wait for the WebSocket to connect, but bail out after 3 seconds so
     // navigation is never blocked by a stalled connection.
@@ -1007,6 +1054,7 @@ export default defineComponent({
     }
 
     this.editor.destroy();
+    this.ownedDocument?.destroy();
   },
 
   computed: {
@@ -1228,7 +1276,7 @@ export default defineComponent({
           .then((data) => {
             this.editor.commands.setImage({
               src: data.data.datas._id,
-              alt: file.name,
+              alt: data.data.datas.caption,
             });
           })
           .catch((err) => console.log(err));

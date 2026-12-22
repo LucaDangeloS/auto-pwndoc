@@ -10,6 +10,11 @@ module.exports = function(app, io) {
     var AuditType = require('mongoose').model('AuditType');
     var User = require('mongoose').model('User');
     var VulnerabilityTaxonomy = require('mongoose').model('VulnerabilityTaxonomy');
+    const { SEVERITY_FIELDS, findingSummarySeverity, buildExecutiveSummaryContext } = require('../lib/executive-summary');
+    const normalizeFindingScope = require('../lib/finding-scope');
+    const { findingImage, appendFindingImage } = require('../lib/finding-image');
+    const findingDraft = require('../lib/finding-collaboration');
+    const summaryTextFields = ['summary', ...Object.keys(SEVERITY_FIELDS)];
 
     function normalizedTaxonomies(body) {
         if (Array.isArray(body.taxonomies)) {
@@ -52,6 +57,39 @@ module.exports = function(app, io) {
             };
         }
         finding.taxonomies = taxonomies;
+    }
+
+    async function findingWriteAccess(req) {
+        const actor = req.decodedToken;
+        const {auditId, findingId} = req.params;
+        const all = acl.isTokenAllowed(actor, 'audits:update-all');
+        const filter = {_id: auditId, 'findings._id': findingId};
+        if (!all) filter.$or = [{creator: actor.id}, {collaborators: actor.id}];
+        const [audit, settings] = await Promise.all([
+            Audit.findOne(filter).select('state').lean(), Settings.getAll()
+        ]);
+        if (!audit) throw {fn: 'NotFound', message: 'Finding not found or insufficient privileges.'};
+        if (settings.reviews.enabled && audit.state !== 'EDIT') {
+            throw {fn: 'Forbidden', message: 'The audit is not in the EDIT state and therefore cannot be edited.'};
+        }
+        return {actor, all, settings};
+    }
+
+    function findingDraftRoute(permission, operation) {
+        return [acl.hasPermission(permission), async (req, res) => {
+            const {auditId, findingId} = req.params;
+            try {
+                if (permission === 'audits:read') {
+                    await Audit.getFinding(acl.isTokenAllowed(req.decodedToken, 'audits:read-all'), auditId, req.decodedToken.id, findingId);
+                } else {
+                    await findingWriteAccess(req);
+                }
+                const result = await findingDraft.withFindingDraft(auditId, findingId, connection => operation(req, connection));
+                Response.Ok(res, result);
+            } catch (err) {
+                Response.Internal(res, err);
+            }
+        }];
     }
 
     /* ### AUDITS LIST ### */
@@ -174,7 +212,10 @@ module.exports = function(app, io) {
         // #swagger.tags = ['Audit']
 
         Audit.delete(acl.isAllowed(req.decodedToken.role, 'audits:delete-all'), req.params.auditId, req.decodedToken.id)
-        .then(msg => Response.Ok(res, msg))
+        .then(async msg => {
+            await findingDraft.closeAuditDrafts(req.params.auditId);
+            return Response.Ok(res, msg);
+        })
         .catch(err => Response.Internal(res, err))
     })
 
@@ -221,6 +262,19 @@ module.exports = function(app, io) {
         Audit.getGeneral(acl.isAllowed(req.decodedToken.role, 'audits:read-all'), req.params.auditId, req.decodedToken.id)
         .then(msg => Response.Ok(res, msg))
         .catch(err => Response.Internal(res, err))
+    });
+
+    app.get('/api/audits/:auditId/executive-summary-context', acl.hasPermission('audits:read'), async function(req, res) {
+        // #swagger.tags = ['Audit']
+        try {
+            const [settings, audit] = await Promise.all([
+                Settings.getAll(),
+                Audit.getAudit(acl.isAllowed(req.decodedToken.role, 'audits:read-all'), req.params.auditId, req.decodedToken.id)
+            ]);
+            Response.Ok(res, buildExecutiveSummaryContext(audit, settings.report?.public?.defaultCvssVersion));
+        } catch (err) {
+            Response.Internal(res, err);
+        }
     });
 
     // Update audit general information
@@ -322,31 +376,50 @@ module.exports = function(app, io) {
         if (req.body.collaborators) update.collaborators = req.body.collaborators;
         if (req.body.reviewers) update.reviewers = req.body.reviewers;
         if (req.body.language && utils.validFilename(req.body.language)) update.language = req.body.language;
-        if (req.body.scope && typeof(req.body.scope === "array")) {
+        if (Array.isArray(req.body.scope)) {
             update.scope = req.body.scope.map(item => {return {name: item}});
         }
         if (req.body.template) update.template = req.body.template;
         if (req.body.customFields) update.customFields = req.body.customFields;
         if (req.body.isRetest !== undefined) update.isRetest = req.body.isRetest;
-        if (req.body.executiveSummaryPatch !== undefined) {
-            const patch = req.body.executiveSummaryPatch;
-            const fields = ['summary', 'criticalSummary', 'highSummary', 'mediumSummary', 'lowSummary', 'informativeSummary'];
-            if (req.body.executiveSummary !== undefined || !patch || typeof patch !== 'object' || Array.isArray(patch)) {
+        const {executiveSummary, executiveSummaryPatch} = req.body;
+        let expectedUpdatedAt;
+        if (executiveSummaryPatch !== undefined || executiveSummary !== undefined) {
+            const isPatch = executiveSummaryPatch !== undefined;
+            const summary = isPatch ? executiveSummaryPatch : executiveSummary;
+            if ((isPatch && executiveSummary !== undefined) || !summary || typeof summary !== 'object' || Array.isArray(summary)) {
                 return Response.BadParameters(res, 'Provide either executiveSummary or a patch with one summary text field');
             }
-            const entries = Object.entries(patch);
-            if (entries.length !== 1 || !fields.includes(entries[0][0]) || typeof entries[0][1] !== 'string') {
-                return Response.BadParameters(res, 'The summary patch requires one supported text field');
+            const entries = Object.entries(summary);
+            const fields = isPatch ? summaryTextFields : ['overallRisk', ...summaryTextFields];
+            if ((isPatch && entries.length !== 1) || entries.some(([field, value]) => !fields.includes(field) || typeof value !== 'string')) {
+                return Response.BadParameters(res, 'Executive summaries require supported text fields. A patch must contain exactly one field.');
             }
-            const [[field, value]] = entries;
-            update['executiveSummary.' + field] = value;
-        } else if (req.body.executiveSummary !== undefined) {
-            update.executiveSummary = req.body.executiveSummary;
+
+            const filledSeverityFields = entries.filter(([field, value]) => Object.hasOwn(SEVERITY_FIELDS, field) && value.trim());
+            if (filledSeverityFields.length) {
+                const cvssVersion = settings.report?.public?.defaultCvssVersion;
+                const presentSeverities = new Set(audit.findings.map(finding => findingSummarySeverity(finding, cvssVersion).severity));
+                for (const [field, value] of filledSeverityFields) {
+                    if (!presentSeverities.has(SEVERITY_FIELDS[field]) && (isPatch || value !== audit.executiveSummary?.[field])) {
+                        return Response.BadParameters(res, `${field} requires at least one ${SEVERITY_FIELDS[field]} finding.`);
+                    }
+                }
+                // Invalidate the write if the findings have changed since validation.
+                expectedUpdatedAt = audit.updatedAt ?? null;
+            }
+
+            if (isPatch) {
+                const [[field, value]] = entries;
+                update['executiveSummary.' + field] = value;
+            } else {
+                update.executiveSummary = summary;
+            }
         }
         if (req.body.retestSummary !== undefined) update.retestSummary = req.body.retestSummary;
         if (settings.reviews.enabled && settings.reviews.private.removeApprovalsUponUpdate) update.approvals = [];
 
-        Audit.updateGeneral(acl.isAllowed(req.decodedToken.role, 'audits:update-all'), req.params.auditId, req.decodedToken.id, update)
+        Audit.updateGeneral(acl.isAllowed(req.decodedToken.role, 'audits:update-all'), req.params.auditId, req.decodedToken.id, update, expectedUpdatedAt)
         .then(async msg => {
             // Sections outside the new audit type are dropped; missing ones are added
             if (newAuditType) {
@@ -386,7 +459,10 @@ module.exports = function(app, io) {
         if (settings.reviews.enabled && settings.reviews.private.removeApprovalsUponUpdate) update.approvals = [];
 
         Audit.updateNetwork(acl.isAllowed(req.decodedToken.role, 'audits:update-all'), req.params.auditId, req.decodedToken.id, update)
-        .then(msg => Response.Ok(res, msg))
+        .then(msg => {
+            io.to(req.params.auditId).emit('updateAudit');
+            Response.Ok(res, msg);
+        })
         .catch(err => Response.Internal(res, err))
     });
 
@@ -498,9 +574,81 @@ module.exports = function(app, io) {
         // #swagger.tags = ['Audit']
 
         Audit.getFinding(acl.isAllowed(req.decodedToken.role, 'audits:read-all'), req.params.auditId, req.decodedToken.id, req.params.findingId)
-        .then(msg => Response.Ok(res, msg))
+        .then(finding => Response.Ok(res, {...finding.toObject(), scope: normalizeFindingScope(finding.scope)}))
         .catch(err => Response.Internal(res, err))
     });
+
+    app.post('/api/audits/:auditId/findings/:findingId/images', acl.hasPermission('audits:update'), acl.hasPermission('images:create'), async function(req, res) {
+        // #swagger.tags = ['Audit']
+        try {
+            const {field, name, caption, value} = findingImage(req.body || {});
+            const {auditId, findingId} = req.params;
+            await findingWriteAccess(req);
+            const result = await findingDraft.withFindingDraft(auditId, findingId, async connection => {
+                const {actor, all, settings} = await findingWriteAccess(req);
+                const saved = await Audit.getFinding(true, auditId, actor.id, findingId);
+                const image = await require('mongoose').model('Image').create({name, value, auditId});
+                const imageId = String(image._id);
+                const previous = saved[field] || '';
+                const html = appendFindingImage(previous, imageId, caption);
+                if (html !== previous) {
+                    await Audit.updateFinding(all, auditId, actor.id, findingId, {[field]: html});
+                    if (settings.reviews.enabled && settings.reviews.private.removeApprovalsUponUpdate) {
+                        await Audit.updateGeneral(all, auditId, actor.id, {approvals: []});
+                    }
+                }
+                await connection.transact(document => {
+                    const draftHtml = findingDraft.readDraft(document)[field];
+                    const appended = appendFindingImage(draftHtml, imageId, caption).slice(draftHtml.length);
+                    if (appended) findingDraft.updateDraft(document, {[field]: appended}, field);
+                });
+                if (html !== previous) io.to(auditId).emit('updateAudit');
+                return {imageId, field, caption};
+            });
+            return Response.Ok(res, result);
+        } catch (err) {
+            if (err.name === 'CastError') return Response.BadParameters(res, 'Invalid audit or finding ID.');
+            return Response.Internal(res, err);
+        }
+    });
+
+    // Shared draft fields and publication
+    app.get('/api/audits/:auditId/findings/:findingId/draft', ...findingDraftRoute('audits:read', async (req, connection) => {
+        let fields;
+        await connection.transact(document => { fields = findingDraft.readDraft(document); });
+        return fields;
+    }));
+
+    // Apply accepted library/AI content to the draft, including editors on unopened tabs.
+    app.patch('/api/audits/:auditId/findings/:findingId/draft', ...findingDraftRoute('audits:update', async (req, connection) => {
+        await findingWriteAccess(req);
+        const fields = Object.fromEntries(findingDraft.richFields.filter(field => typeof req.body?.[field] === 'string')
+            .map(field => [field, req.body[field]]));
+        await connection.transact(document => findingDraft.updateDraft(document, fields));
+        return 'Finding draft updated';
+    }));
+
+    app.post('/api/audits/:auditId/findings/:findingId/draft/save', ...findingDraftRoute('audits:update', async (req, connection) => {
+        const {auditId, findingId} = req.params;
+        const {actor, all, settings} = await findingWriteAccess(req);
+        const saved = await Audit.getFinding(true, auditId, actor.id, findingId);
+        let changes;
+        await connection.transact(document => {
+            changes = findingDraft.draftChanges(document, saved.toObject());
+        });
+        if (Object.hasOwn(changes, 'title') && !changes.title.trim()) {
+            throw {fn: 'BadParameters', message: 'A finding title is required.'};
+        }
+        if (Object.hasOwn(changes, 'taxonomies')) await syncTaxonomy(changes, changes);
+        if (Object.keys(changes).length) {
+            await Audit.updateFinding(all, auditId, actor.id, findingId, changes);
+            if (settings.reviews.enabled && settings.reviews.private.removeApprovalsUponUpdate) {
+                await Audit.updateGeneral(all, auditId, actor.id, {approvals: []});
+            }
+            io.to(auditId).emit('updateAudit');
+        }
+        return 'Audit Finding updated successfully';
+    }));
 
     // Update finding of audit
     app.put("/api/audits/:auditId/findings/:findingId", acl.hasPermission('audits:update'), async function(req, res) {
@@ -544,7 +692,15 @@ module.exports = function(app, io) {
             Audit.updateGeneral(acl.isAllowed(req.decodedToken.role, 'audits:update-all'), req.params.auditId, req.decodedToken.id, { approvals: [] });
         }
 
-        Audit.updateFinding(acl.isAllowed(req.decodedToken.role, 'audits:update-all'), req.params.auditId, req.decodedToken.id, req.params.findingId, finding)
+        const {auditId, findingId} = req.params;
+        findingDraft.withFindingDraft(auditId, findingId, async connection => {
+            const result = await Audit.updateFinding(acl.isAllowed(req.decodedToken.role, 'audits:update-all'), auditId, req.decodedToken.id, findingId, finding);
+            const published = await Audit.getFinding(true, auditId, req.decodedToken.id, findingId);
+            const values = published.toObject();
+            const fields = Object.fromEntries(Object.keys(finding).map(field => [field, values[field]]));
+            await connection.transact(document => findingDraft.updateDraft(document, fields));
+            return result;
+        })
         .then(msg => {
             io.to(req.params.auditId).emit('updateAudit');            
             Response.Ok(res, msg)
@@ -563,7 +719,8 @@ module.exports = function(app, io) {
             return;
         }
         Audit.deleteFinding(acl.isAllowed(req.decodedToken.role, 'audits:update-all'), req.params.auditId, req.decodedToken.id, req.params.findingId)
-        .then(msg => {
+        .then(async msg => {
+            await findingDraft.closeFindingDraft(req.params.auditId, req.params.findingId);
             io.to(req.params.auditId).emit('updateAudit');            
             Response.Ok(res, msg);
         })

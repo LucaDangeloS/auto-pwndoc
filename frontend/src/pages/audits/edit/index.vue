@@ -99,14 +99,24 @@
                   />
                 </q-item-section>
               </q-item>
-              
-              <div v-for="categoryFindings of findingList" :key="categoryFindings.category">
+              <q-item v-if="audit.findings.length" dense>
+                <q-item-section>
+                  <q-select
+                    v-model="findingGrouping"
+                    :options="findingGroupingOptions"
+                    :label="$t('groupFindingsBy')"
+                    dense outlined emit-value map-options
+                  />
+                </q-item-section>
+              </q-item>
+
+              <div v-for="categoryFindings of visibleFindingGroups" :key="categoryFindings.key">
                 <q-item>
                   <q-item-section>
                     <q-item-label header>{{categoryFindings.category}}</q-item-label>
                   </q-item-section>
                   <q-item-section avatar>
-                    <q-btn icon="sort" flat v-if="frontEndAuditState === AUDIT_VIEW_STATE.EDIT">
+                    <q-btn icon="sort" flat v-if="categoryFindings.sortOption && frontEndAuditState === AUDIT_VIEW_STATE.EDIT">
                       <q-tooltip anchor="bottom middle" self="center left" :delay="500" content-class="text-bold">{{$t('tooltip.sortOptions')}}</q-tooltip>
                       <q-menu content-style="width: 300px" anchor="bottom middle" self="top left">
                         <q-item>
@@ -179,6 +189,7 @@
                   </q-item>
                   <draggable
                   v-model="subGroup.findings"
+                  :disabled="!categoryFindings.sortOption"
                   @end="moveFindingPosition($event, subGroup)"
                   handle=".handle"
                   ghost-class="drag-ghost"
@@ -193,7 +204,7 @@
                       >
                         <q-item-section
                           side
-                          v-if="!categoryFindings.sortOption.sortAuto && frontEndAuditState === AUDIT_VIEW_STATE.EDIT"
+                          v-if="categoryFindings.sortOption && !categoryFindings.sortOption.sortAuto && frontEndAuditState === AUDIT_VIEW_STATE.EDIT"
                         >
                           <q-icon
                             name="mdi-arrow-split-horizontal"
@@ -203,10 +214,9 @@
                         </q-item-section>
                         <q-item-section side>
                           <q-chip
-                            class="text-white"
                             size="sm"
                             square
-                            :style="`background: ${getFindingColor(finding)}`"
+                            :style="getFindingChipStyle(finding)"
                           >
                             {{ getFindingSeverity(finding).substring(0, 1) }}
                           </q-chip>
@@ -281,20 +291,22 @@
         
       </q-splitter>
     </q-drawer>
-    <router-view :key="$route.fullPath" :frontEndAuditState="frontEndAuditState" :parentState="audit.state" :parentApprovals="audit.approvals"  :audit="audit" :parent-audit="audit" />
+    <router-view :key="$route.fullPath" :frontEndAuditState="frontEndAuditState" :parentState="audit.state" :parentApprovals="audit.approvals" :audit="audit" :parent-audit="audit" @refresh-audit="getAudit" />
     </div>
   </template>
   
   <script>
 import { defineComponent } from 'vue';
 
-import { Loading, Notify, QSpinnerGears } from 'quasar';
+import { Loading, Notify, QSpinnerGears, colors } from 'quasar';
 import draggable from 'vuedraggable'
 
 import AuditService from '@/services/audit';
 import UserService from '@/services/user';
 import DataService from '@/services/data';
 import Utils from '@/services/utils';
+import { groupFindingsByScope } from '@/services/finding-scope';
+import { groupFindingsBySeverity, severityForScore } from '@/services/finding-severity';
 
 import { $t } from '@/boot/i18n';
 
@@ -305,7 +317,7 @@ export default defineComponent({
         auditId: "",
         findings: [],
         users: [],
-        audit: {findings: {}},
+        audit: {findings: []},
         sections: [],
         splitterRatio: 80,
         loading: true,
@@ -314,6 +326,7 @@ export default defineComponent({
         auditTypes: [],
         vulnCategories: [],
         findingList: [],
+        findingGrouping: 'methodology',
         frontEndAuditState: Utils.AUDIT_VIEW_STATE.EDIT_READONLY,
         AUDIT_VIEW_STATE: Utils.AUDIT_VIEW_STATE,
         userService: UserService
@@ -329,6 +342,7 @@ export default defineComponent({
     this.auditId = this.$route.params.auditId;
     this.getCustomFields();
     this.getAuditTypes();
+    this.handleSocket();
     this.getAudit(); // Calls getSections
     
     // S'assurer que CVSS 4.0 est chargé si nécessaire
@@ -338,9 +352,10 @@ export default defineComponent({
   },
 
   unmounted: function() {
-    if (!this.loading) {
-      this.$socket.emit('leave', {username: UserService.user.username, room: this.auditId});
-      this.$socket.off()
+    this._auditRequest++;
+    this.$socket.emit('leave', {username: UserService.user.username, room: this.auditId});
+    for (const [event, handler] of Object.entries(this._auditSocketHandlers)) {
+      this.$socket.off(event, handler);
     }
   },
 
@@ -379,7 +394,7 @@ export default defineComponent({
           .sortBy(group => group.subcategory)
           .value()
 
-          return {category: key, findings: value, subGroups: subGroups, sortOption: sortOption}
+          return {key: `methodology:${key}`, category: key, subGroups: subGroups, sortOption: sortOption}
         })
         .sortBy('category')
         .value()
@@ -394,6 +409,32 @@ export default defineComponent({
   },
 
   computed: {
+    findingGroupingOptions() {
+      return [
+        {label: this.$t('findingsByMethodology'), value: 'methodology'},
+        {label: this.$t('findingsByScope'), value: 'scope'},
+        {label: this.$t('findingsByCvss'), value: 'cvss'}
+      ];
+    },
+    visibleFindingGroups() {
+      if (this.findingGrouping === 'methodology') return this.findingList;
+      if (this.findingGrouping === 'cvss') {
+        return groupFindingsBySeverity(this.audit.findings, finding => this.getFindingCvssScore(finding, this.defaultCvssVersion))
+          .map(([severity, findings]) => ({
+            key: `cvss:${severity}`,
+            category: this.$t(severity.toLowerCase()),
+            subGroups: [{subcategory: '', findings}]
+          }));
+      }
+      return groupFindingsByScope(this.audit.findings).map(({scope, findings}) => ({
+        key: `scope:${scope}`,
+        category: scope || this.$t('noFindingScope'),
+        subGroups: [{subcategory: '', findings}]
+      }));
+    },
+    defaultCvssVersion() {
+      return this.$settings?.report?.public?.defaultCvssVersion || '3.1';
+    },
     generalUsers: function() {return this.users.filter(user => user.menu === 'general')},
     networkUsers: function() {return this.users.filter(user => user.menu === 'network')},
     findingUsers: function() {return this.users.filter(user => user.menu === 'editFinding')},
@@ -506,7 +547,7 @@ export default defineComponent({
     getFindingColor: function(finding) {
       let severity = this.getFindingSeverity(finding)
 
-      if(this.$settings.report) {
+      if(this.$settings?.report?.public?.cvssColors) {
         const severityColorName = `${severity.toLowerCase()}Color`;
         const cvssColors = this.$settings.report.public.cvssColors;
 
@@ -514,17 +555,21 @@ export default defineComponent({
       } else {
         switch(severity) {
           case "Low": 
-            return "green";
+            return "#008000";
           case "Medium":
-            return "orange";
+            return "#f9a009";
           case "High":
-            return "red";
+            return "#fe0000";
           case "Critical":
-            return "black";
+            return "#212121";
           default:
-            return "blue";
+            return "#4a86e8";
         }
       }
+    },
+    getFindingChipStyle(finding) {
+      const background = this.getFindingColor(finding);
+      return {background, color: colors.luminosity(background) >= 0.179 ? '#000' : '#fff'};
     },
     findingTaxonomyCategory: function(finding) {
       return (finding.taxonomies && finding.taxonomies[0] && finding.taxonomies[0].category) || 'No Category'
@@ -536,6 +581,7 @@ export default defineComponent({
       return this.sectionUsers.filter(user => user.section === sectionId)
     },
     getFindingSeverity: function(finding) {
+      if (this.findingGrouping === 'cvss') return severityForScore(this.getFindingCvssScore(finding, this.defaultCvssVersion));
       let severity = "None"
       
       // Déterminer quelle version CVSS utiliser basée sur les paramètres de la plateforme
@@ -583,45 +629,46 @@ export default defineComponent({
     },
 
     getMenuSection: function() {
-      if (this.$router.currentRoute.name && this.$router.currentRoute.name === 'general')
+      const { name, params } = this.$route;
+      if (name === 'general' || name === 'executiveSummary')
         return {menu: 'general', room: this.auditId}
-      else if (this.$router.currentRoute.name && this.$router.currentRoute.name === 'network')
+      else if (name === 'network')
         return {menu: 'network', room: this.auditId}
-      else if (this.$router.currentRoute.name && this.$router.currentRoute.name === 'addFindings')
+      else if (name === 'addFindings')
         return {menu: 'addFindings', room: this.auditId}
-      else if (this.$router.currentRoute.name && this.$router.currentRoute.name === 'editFinding' && this.$router.currentRoute.params.findingId)
-        return {menu: 'editFinding', finding: this.$router.currentRoute.params.findingId, room: this.auditId}
-      else if (this.$router.currentRoute.name && this.$router.currentRoute.name === 'editSection' && this.$router.currentRoute.params.sectionId)
-        return {menu: 'editSection', section: this.$router.currentRoute.params.sectionId, room: this.auditId}
+      else if (name === 'editFinding' && params.findingId)
+        return {menu: 'editFinding', finding: params.findingId, room: this.auditId}
+      else if (name === 'editSection' && params.sectionId)
+        return {menu: 'editSection', section: params.sectionId, room: this.auditId}
       
       return {menu: 'undefined', room: this.auditId}
     },
 
     // Sockets handle
     handleSocket: function() {
-      this.$socket.emit('join', {username: UserService.user.username, room: this.auditId});
-      this.$socket.on('roomUsers', (users) => {
-        var userIndex = 0;
-        this.users = users.map((user,index) => {
-          if (user.username === UserService.user.username) {
-            user.color = "#77C84E";
-            user.me = true;
-            userIndex = index;
-          }
-          return user;
-        });
-        this.users.unshift(this.users.splice(userIndex, 1)[0]);
-      })
-      this.$socket.on('updateUsers', () => {
-        this.$socket.emit('updateUsers', {room: this.auditId})
-      })
-      this.$socket.on('updateAudit', () => {
+      const join = () => {
+        this.$socket.emit('join', {username: UserService.user.username, room: this.auditId});
+        this.$socket.emit('menu', this.getMenuSection());
+      };
+      this._auditSocketHandlers = {
+        roomUsers: users => {
+          this.users = users.map(user => user.username === UserService.user.username
+            ? {...user, color: '#77C84E', me: true}
+            : user);
+          const currentUser = this.users.findIndex(user => user.me);
+          if (currentUser > 0) this.users.unshift(this.users.splice(currentUser, 1)[0]);
+        },
+        updateUsers: () => this.$socket.emit('updateUsers', {room: this.auditId}),
+        updateAudit: () => this.getAudit(),
+        connect: () => {
+          join();
           this.getAudit();
-      })
-      this.$socket.on('disconnect', () => {
-        this.$socket.emit('join', {username: UserService.user.username, room: this.auditId})
-        this.$socket.emit('menu', this.getMenuSection())
-      })
+        },
+      };
+      for (const [event, handler] of Object.entries(this._auditSocketHandlers)) {
+        this.$socket.on(event, handler);
+      }
+      if (this.$socket.connected) join();
     },
     // Tells the UI if the user is supposed to be reviewing the audit
     isUserAReviewer: function() {
@@ -668,38 +715,36 @@ export default defineComponent({
       }
     },
 
-    getAudit: function() {
-      // Phase 3: source default sort options from type-root taxonomy rows
-      // (where category and subcategory are both empty). Shape preserved
-      // as [{name, sortValue, sortOrder, sortAuto}] for the sort lookup
-      // at this.vulnCategories.find(e => e.name === key).
-      DataService.getVulnerabilityTaxonomy()
-      .then(data => {
-        var rows = data.data.datas || []
-        this.vulnCategories = rows
-          .filter(r => !r.category && !r.subcategory)
-          .map(r => ({
-            name: r.type,
-            sortValue: r.sortValue || 'cvssScore',
-            sortOrder: r.sortOrder || 'desc',
-            sortAuto: r.sortAuto !== undefined ? r.sortAuto : true
-          }))
-        return AuditService.getAudit(this.auditId)
-      })
-      .then((data) => {
+    async getAudit() {
+      const request = this._auditRequest = (this._auditRequest || 0) + 1;
+      try {
+        // Type-root taxonomy rows supply default finding sorting.
+        if (this.loading) {
+          const {data} = await DataService.getVulnerabilityTaxonomy();
+          if (request !== this._auditRequest) return;
+          this.vulnCategories = (data.datas || [])
+            .filter(row => !row.category && !row.subcategory)
+            .map(row => ({
+              name: row.type,
+              sortValue: row.sortValue || 'cvssScore',
+              sortOrder: row.sortOrder || 'desc',
+              sortAuto: row.sortAuto ?? true
+            }));
+        }
+        const data = await AuditService.getAudit(this.auditId);
+        if (request !== this._auditRequest) return;
         this.audit = data.data.datas;
         this.getUIState();
-        this.getSections()
-        if (this.loading)
-          this.handleSocket()
-        this.loading = false
-      })
-      .catch((err) => {
-        if (err.response.status === 403)
+        this.getSections();
+        this.loading = false;
+      } catch (err) {
+        if (request !== this._auditRequest) return;
+        if (err.response?.status === 403)
           this.$router.push({name: '403', params: {error: err.response.data.datas}})
-        else if (err.response.status === 404)
+        else if (err.response?.status === 404)
           this.$router.push({name: '404', params: {error: err.response.data.datas}})
-      })
+        else console.error(err);
+      }
     },
 
     getCustomFields: function() {

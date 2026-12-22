@@ -15,6 +15,7 @@ import DataService from '@/services/data';
 import Utils from '@/services/utils';
 import UserService from '@/services/user';
 import { rankSearchResults } from '@/services/search-ranking';
+import { applyPublishedFields, changedAuditFields } from '@/services/live-audit-fields';
 
 import { $t } from '@/boot/i18n'
 
@@ -48,7 +49,8 @@ export default {
                 language: "",
                 template: "",
                 customFields: [],
-                approvals: [],
+                finished: false,
+                finishedAt: null,
                 isRetest: false
             },
             auditOrig: {},
@@ -134,9 +136,37 @@ export default {
         }
     },
 
+    watch: {
+        parentAudit: {
+            immediate: true,
+            handler(audit) {
+                if (!audit?._id) return;
+                const initial = !this.auditOrig.creator;
+                const published = Object.fromEntries(Object.keys(this.audit).map(field => [field, audit[field]]));
+                for (const field of ['date', 'date_start', 'date_end', 'finishedAt']) {
+                    published[field] ??= null;
+                }
+                published.scope = (audit.scope || []).map(item => item.name);
+                published.template = this.templateId(audit.template);
+                published.customFields = (audit.customFields || []).map(field => ({
+                    ...field,
+                    customField: field.customField?._id || field.customField,
+                }));
+                this.auditOrig = applyPublishedFields(this.audit, this.auditOrig, published);
+                if (initial) {
+                    this.getCollaborators();
+                    this.getReviewers();
+                    this.getCompanies();
+                }
+            },
+        },
+    },
+
     mounted: function() {
         this.auditId = this.$route.params.auditId;
-        this.getAuditGeneral();
+        DataService.getCustomFields()
+            .then(({data}) => { this.customFields = data.datas })
+            .catch(console.error);
         this.getTemplates();
         this.getLanguages();
         this.getAuditTypes();
@@ -149,7 +179,7 @@ export default {
         document.addEventListener('keydown', this._listener, false)
     },
 
-    destroyed: function() {
+    beforeUnmount: function() {
         document.removeEventListener('keydown', this._listener, false)
     },
 
@@ -176,26 +206,6 @@ export default {
                     this.$route.name === 'general')
                     this.updateAuditGeneral();
             }
-        },
-
-        // Get Audit datas from uuid
-        getAuditGeneral: function() {
-            DataService.getCustomFields()
-            .then((data) => {
-                this.customFields = data.data.datas
-                return AuditService.getAuditGeneral(this.auditId)
-            })
-            .then((data) => {
-                this.audit = { appName: '', ...data.data.datas };
-                this.audit.template = this.templateId(this.audit.template);
-                this.auditOrig = this.$_.cloneDeep(this.audit);
-                this.getCollaborators();
-                this.getReviewers();
-                this.getCompanies();
-            })
-            .catch((err) => {              
-                console.log(err.response)
-            })
         },
 
         // Finishing compiles the saved audit into the archive, so unsaved edits must be saved first.
@@ -243,9 +253,11 @@ export default {
                     })
                     return
                 }
-                AuditService.updateAuditGeneral(this.auditId, this.audit)
+                const changes = changedAuditFields(this.audit, this.auditOrig);
+                if (!Object.keys(changes).length) return;
+                AuditService.updateAuditGeneral(this.auditId, changes)
                 .then(() => {
-                    this.auditOrig = this.$_.cloneDeep(this.audit);
+                    Object.assign(this.auditOrig, changes);
                     Notify.create({
                         message: $t('msg.auditUpdateOk'),
                         color: 'positive',

@@ -1,6 +1,7 @@
 var mongoose = require('mongoose');//.set('debug', true);
 const CVSS31 = require('../lib/cvsscalc31');
 const CVSS40 = require('../lib/cvsscalc40');
+const normalizeFindingScope = require('../lib/finding-scope');
 var Schema = mongoose.Schema;
 
 var Paragraph = {
@@ -46,7 +47,7 @@ var Finding = {
     poc:                    String,
     retestEvidence:         String,
     retestStatus:           {type: String, enum: ['ok', 'ko', 'partial', 'unknown'], default: 'unknown'},
-    scope:                  String,
+    scope:                  {type: String, set: normalizeFindingScope},
     status:                 {type: Number, enum: [0,1,2,3], default: 1}, // 0: completed, 1: in progress, 2: for review, 3: improvement needed
     taxonomies:             [TaxonomyRef],
     customFields:           [customField]
@@ -600,7 +601,7 @@ AuditSchema.statics.getGeneral = (isAdmin, auditId, userId) => {
 }
 
 // Update audit general information
-AuditSchema.statics.updateGeneral = (isAdmin, auditId, userId, update) => {
+AuditSchema.statics.updateGeneral = (isAdmin, auditId, userId, update, expectedUpdatedAt) => {
     return new Promise(async(resolve, reject) => { 
         if (update.company && update.company.name) {
             var Company = mongoose.model("Company");
@@ -611,13 +612,21 @@ AuditSchema.statics.updateGeneral = (isAdmin, auditId, userId, update) => {
                 delete update.company
             }
         }
-        var query = Audit.findByIdAndUpdate(auditId, update)
+        const filter = {_id: auditId};
         if (!isAdmin)
-            query.or([{creator: userId}, {collaborators: userId}])
+            filter.$or = [{creator: userId}, {collaborators: userId}];
+        const query = Audit.findOneAndUpdate(
+            expectedUpdatedAt === undefined ? filter : {...filter, updatedAt: expectedUpdatedAt},
+            update
+        );
         query.exec()
-        .then(row => {
-            if (!row)
+        .then(async row => {
+            if (!row) {
+                if (expectedUpdatedAt !== undefined && await Audit.exists(filter)) {
+                    throw {fn: 'Conflict', message: 'The audit changed while saving the executive summary. Reload the audit and try again.'};
+                }
                 throw({fn: 'NotFound', message: 'Audit not found or Insufficient Privileges'})
+            }
             
             resolve("Audit General updated successfully")
         })

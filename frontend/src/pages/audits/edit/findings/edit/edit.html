@@ -1,11 +1,5 @@
 <template>
-    <div
-      @input.capture="markUserEdited"
-      @change.capture="markUserEdited"
-      @paste.capture="markUserEdited"
-      @cut.capture="markUserEdited"
-      @drop.capture="markUserEdited"
-    >
+    <div>
       <breadcrumb
         buttons
         :title="localAudit?.name ? `${localAudit.name} (${localAudit.auditType || 'Audit Type not set'})` : 'Loading...'"
@@ -30,7 +24,7 @@
             class="q-mr-sm"
             :label="$t('btn.backupFinding')"
             no-caps
-            :disable="loading"
+            :disable="loading || !readyToSave"
             @click="backupFinding()"
           />
           <ai-action-btn
@@ -43,7 +37,7 @@
             icon="manage_search"
             :label="$t('similarVulnSearch')"
             :loading="similarVulnLoading && !similarVulnIsProofMode"
-            :disabled="loading || !aiSimilarReady"
+            :disabled="loading || !draftReady || !aiSimilarReady"
             :disabled-reason="aiSimilarDisabledReason"
             :tooltip="$t('similarVulnSearchTooltip')"
             cancellable
@@ -56,13 +50,14 @@
             class="q-mr-sm"
             :label="$t('btn.delete')"
             no-caps
-            :disable="loading"
+            :disable="loading || deleting"
             @click="deleteFinding()"
             v-if="frontEndAuditState === AUDIT_VIEW_STATE.EDIT"
           />
           <q-btn
             color="positive"
             :disable="loading || !readyToSave"
+            :loading="saving"
             :label="$t('btn.save') + ' (ctrl+s)'"
             no-caps
             @click="updateFinding()"
@@ -70,6 +65,10 @@
           />
         </template>
       </breadcrumb>
+
+      <q-banner v-if="!draftReady || draftStatus !== 'connected'" dense class="q-mb-sm">
+        {{ $t(draftStatus === 'disconnected' ? 'msg.findingDraftOffline' : 'msg.findingDraftConnecting') }}
+      </q-banner>
 
       <q-banner v-if="draftRecovery.available" dense class="bg-warning text-dark q-mb-sm">
         <template v-slot:avatar>
@@ -123,9 +122,8 @@
               class="q-ml-md self-center"
               style="min-width: 190px"
               v-model="finding.status"
-              @update:model-value="markUserEdited"
               :options="statusOptions"
-              :disable="loading"
+              :disable="loading || !draftReady"
               emit-value
               map-options
               dense
@@ -152,11 +150,11 @@
         </q-tabs>
 
         <q-tab-panels
+          v-if="draftSession && draftReady"
+          keep-alive
           v-model="selectedTab"
           animated
           class="bg-transparent col-md-8 col-12 offset-md-2 q-mt-md"
-          @before-transition="beforeTabTransition"
-          @transition="updateOrig"
         >
           <!-- DEFINITION -->
           <q-tab-panel name="definition">
@@ -170,7 +168,6 @@
                   :label="$t('title') + ' *'"
                   stack-label
                   v-model="finding.title"
-                  @update:model-value="markUserEdited"
                   outlined
                   :readonly="loading || frontEndAuditState !== AUDIT_VIEW_STATE.EDIT"
                 >
@@ -180,7 +177,6 @@
                 <div class="col-md-12 col-12 q-mt-sm">
                   <taxonomy-picker
                     v-model="finding.taxonomies"
-                    @update:model-value="markUserEdited"
                     :readonly="loading || frontEndAuditState !== AUDIT_VIEW_STATE.EDIT"
                   />
                 </div>
@@ -198,14 +194,12 @@
                 <q-field class="col-md-12 basic-editor" borderless stack-label>
                   <template #control>
                     <basic-editor
+                      :finding-draft="draftSession"
                       ref="basiceditor_description"
                       v-model="finding.description"
-                      v-on:ready="onEditorReady"
-                      v-on:editorchange="markUserEdited"
                       idUnique="basiceditor_description"
                       fieldName="description"
                       :aiContext="findingAiContext()"
-                      noSync
                       :editable="!loading && frontEndAuditState === AUDIT_VIEW_STATE.EDIT"
                     />
                   </template>
@@ -224,13 +218,12 @@
                 <q-field class="col-md-12 basic-editor" borderless stack-label>
                   <template #control>
                     <basic-editor
+                      :finding-draft="draftSession"
                       ref="basiceditor_observation"
                       v-model="finding.observation"
-                      v-on:editorchange="markUserEdited"
                       idUnique="basiceditor_observation"
                       fieldName="observation"
                       :aiContext="findingAiContext()"
-                      noSync
                       :editable="!loading && frontEndAuditState === AUDIT_VIEW_STATE.EDIT"
                     />
                   </template>
@@ -248,7 +241,6 @@
                   </div>
                   <textarea-array
                     v-model="finding.references"
-                    @update:model-value="markUserEdited"
                     :readonly="loading || frontEndAuditState !== AUDIT_VIEW_STATE.EDIT"
                   />
                 </div>
@@ -307,14 +299,12 @@
                   </q-card-section>
                   <q-card-section>
                     <basic-editor
+                      :finding-draft="draftSession"
                       ref="basiceditor_poc"
                       v-model="finding.poc"
-                      v-on:ready="onEditorReady('poc')"
-                      v-on:editorchange="markUserEdited"
                       idUnique="basiceditor_poc"
                       fieldName="poc"
                       :aiContext="findingAiContext()"
-                      noSync
                       :editable="!loading && frontEndAuditState === AUDIT_VIEW_STATE.EDIT"
                     />
                   </q-card-section>
@@ -339,7 +329,6 @@
                     <q-space />
                     <q-btn-toggle
                       v-model="finding.retestStatus"
-                      @update:model-value="markUserEdited"
                       :options="[
                         { label: $t('retestFailed'), value: 'ko' },
                         { label: $t('retestPartial'), value: 'partial' },
@@ -355,7 +344,7 @@
                       v-if="finding.retestStatus !== 'unknown' && !loading && frontEndAuditState === AUDIT_VIEW_STATE.EDIT"
                       flat dense round icon="clear" color="grey-6" size="sm"
                       class="q-ml-xs"
-                      @click="markUserEdited(); finding.retestStatus = 'unknown'"
+                      @click="finding.retestStatus = 'unknown'"
                     >
                       <q-tooltip>{{ $t('retestClearResult') }}</q-tooltip>
                     </q-btn>
@@ -373,14 +362,12 @@
                       />
                     </div>
                     <basic-editor
+                      :finding-draft="draftSession"
                       ref="basiceditor_retestEvidence"
                       v-model="finding.retestEvidence"
-                      v-on:ready="onEditorReady('retestEvidence')"
-                      v-on:editorchange="markUserEdited"
                       idUnique="basiceditor_retestEvidence"
                       fieldName="retestEvidence"
                       :aiContext="findingAiContext(localAudit)"
-                      noSync
                       :editable="!loading && frontEndAuditState === AUDIT_VIEW_STATE.EDIT"
                     />
                   </q-card-section>
@@ -397,7 +384,7 @@
               </q-inner-loading>
               <q-card-section>
                 <span class="row items-center">
-                  {{ $t('affectedAssets') }}
+                  {{ $t('affectedAssetsOnePerLine') }}
                   <template-hint template-var="{@affected | convertHTML}" :description="$t('templateHintFindingScope')" class="q-ml-xs" />
                   <q-space />
                   <q-btn
@@ -412,12 +399,12 @@
               <q-separator />
               <q-card-section>
                 <basic-editor
+                  :finding-draft="draftSession"
                   ref="basiceditor_scope"
                   v-model="finding.scope"
-                  v-on:ready="onEditorReady('scope')"
-                  v-on:editorchange="markUserEdited"
                   idUnique="basiceditor_scope"
-                  :toolbar="['format','marks','list']"
+                  :toolbar="['format','marks']"
+                  scope-list
                   :editable="!loading && frontEndAuditState === AUDIT_VIEW_STATE.EDIT"
                 />
               </q-card-section>
@@ -436,7 +423,7 @@
                   class="q-ml-xs"
                 />
               </q-card-section>
-              <div class="col-12" @pointerdown.capture="markUserEdited">
+              <div class="col-12">
                 <cvss-calculator-unified
                   :key="cvssCalculatorKey"
                   v-model="finding.cvssv3"
@@ -459,7 +446,6 @@
                     stack-label
                     class="col-md-6 col-12"
                     v-model="finding.remediationComplexity"
-                    @update:model-value="markUserEdited"
                     :options="[
                       { label: $t('easy'), value: 1 },
                       { label: $t('medium'), value: 2 },
@@ -478,7 +464,6 @@
                     stack-label
                     class="col-md-6 col-12"
                     v-model="finding.priority"
-                    @update:model-value="markUserEdited"
                     :options="[
                       { label: $t('low'), value: 1 },
                       { label: $t('medium'), value: 2 },
@@ -507,14 +492,12 @@
                 <q-field class="col-md-12 basic-editor" borderless stack-label>
                   <template #control>
                     <basic-editor
+                      :finding-draft="draftSession"
                       ref="basiceditor_remediation"
                       v-model="finding.remediation"
-                      v-on:ready="onEditorReady('remediation')"
-                      v-on:editorchange="markUserEdited"
                       idUnique="basiceditor_remediation"
                       fieldName="remediation"
                       :aiContext="findingAiContext()"
-                      noSync
                       :editable="!loading && frontEndAuditState === AUDIT_VIEW_STATE.EDIT"
                     />
                   </template>
@@ -560,7 +543,7 @@
             :finding-id="findingId"
             :comments="localAudit.comments || []"
             :field-options="commentFieldOptions"
-            @refresh="getAudit()"
+            @refresh="$emit('refresh-audit')"
           />
         </div>
       </q-drawer>

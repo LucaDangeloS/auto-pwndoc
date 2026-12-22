@@ -63,6 +63,11 @@ function Forbidden(res, error){
 };
 exports.Forbidden = Forbidden;
 
+function Conflict(res, error){
+    res.status(409).json({"status": "error", "datas": error});
+};
+exports.Conflict = Conflict;
+
 /*
 *** Codes 5xx ***
 */

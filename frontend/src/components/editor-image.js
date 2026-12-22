@@ -129,7 +129,7 @@ export default Image.extend({
                     .then((data) => {
                       const node = schema.nodes.custom_image.create({
                         src: data.data.datas._id,
-                        alt: file.name,
+                        alt: data.data.datas.caption,
                       });
                       const { selection } = view.state.tr;
                       const transaction = view.state.tr.replaceRangeWith(
@@ -202,7 +202,7 @@ export default Image.extend({
                       .then((data) => {
                         const node = schema.nodes.custom_image.create({
                           src: data.data.datas._id,
-                          alt: blob.name || "image",
+                          alt: data.data.datas.caption,
                         });
                         const { selection } = view.state.tr;
                         const transaction = view.state.tr.replaceRangeWith(
